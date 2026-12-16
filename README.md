@@ -1,0 +1,107 @@
+# PAXAFE Tive Integration API
+
+Receives Tive IoT tracker webhooks, validates and transforms them into PAXAFE sensor and
+location records, and stores them in PostgreSQL. Processing is asynchronous: the webhook
+stores the raw payload and enqueues its ID on SQS, and a worker transforms and stores it.
+
+> **Status: Phase 0 (foundation).** Tooling, local services and smoke tests are in
+> place. The transformer, schema, webhook and worker are not implemented yet.
+
+## Requirements
+
+- Python 3.12 via [uv](https://docs.astral.sh/uv/) (`brew install uv`)
+- Docker with Compose v2 (on macOS, e.g. [Colima](https://github.com/abiosoft/colima): `colima start`)
+- GNU Make
+
+## Quick start
+
+```bash
+make install   # uv sync --locked; creates .env from .env.example if missing
+make up        # Postgres 16 + ElasticMQ, waits until databases and queues are ready
+make check     # lint + unit + integration tests
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `make install` | Install locked dependencies; create `.env` if missing |
+| `make up` / `make down` | Start / stop local services (data kept) |
+| `make reset` | Stop services and delete local data |
+| `make services` | Check databases and queues without starting anything |
+| `make logs` | Follow service logs |
+| `make test` | All tests (integration tests need `make up`) |
+| `make test-unit` | Unit tests only, no services needed |
+| `make test-integration` | Integration tests only |
+| `make lint` / `make format` | Ruff lint + format check / auto-format |
+| `make check` | Lint and all tests; must pass before anything is called done |
+| `make migrate`, `make key` | Placeholders until Phase 2 (they exit non-zero) |
+
+## Local services
+
+| Service | Host address | Notes |
+|---|---|---|
+| Postgres 16 | `localhost:5433` | user/password `paxafe`/`paxafe`; databases `paxafe` (dev) and `paxafe_test` (tests) |
+| ElasticMQ (SQS) | `localhost:9324` | queues `tive-ingest` → DLQ `tive-ingest-dlq`, and test copies `tive-ingest-test` → `tive-ingest-test-dlq` |
+| ElasticMQ UI | `localhost:9325` | queue inspection |
+
+Queue settings (`docker/elasticmq.conf`) mirror production: 60 s visibility timeout, 20 s
+long polling, dead-letter after 5 receives. `SQS_MAX_RECEIVES` must match, and a test
+checks that it does. Ports are bound to `127.0.0.1` only. The local credentials are for
+development only.
+
+### Integration-test safety
+
+Integration tests purge queues and write to the database, so they **never** use the app's
+`DATABASE_URL`, `SQS_QUEUE_URL` or AWS credentials (`tests/integration/safety.py`):
+
+- Targets come only from `TEST_DATABASE_URL` (default `postgresql://paxafe:paxafe@localhost:5433/paxafe_test`)
+  and `TEST_SQS_ENDPOINT_URL` (default `http://localhost:9324`).
+- Hosts must be loopback, the database must be `paxafe_test`, and queue URLs are rechecked before
+  every purge. Anything else stops the run before a client or connection is created.
+- AWS credentials are fixed dummy values, so boto3 can't fall back to real credentials in
+  the environment or `~/.aws`.
+
+If services are down, integration tests fail (not skip) with a hint to run `make up`.
+
+## Configuration
+
+All settings come from environment variables (or `.env`). See [.env.example](.env.example).
+Missing or invalid values stop startup with one error listing every problem.
+
+| Variable | Required | Default |
+|---|---|---|
+| `DATABASE_URL` | yes | |
+| `SQS_QUEUE_URL` | yes | |
+| `SQS_DLQ_URL` | no | |
+| `AWS_REGION` | no | `us-east-1` |
+| `AWS_ENDPOINT_URL` | no (local only) | |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | no (local dummy values; real ones via env in production) | |
+| `MAX_BODY_BYTES` | no | `65536` |
+| `SQS_MAX_RECEIVES` | no | `5` |
+| `LOG_LEVEL` | no | `INFO` |
+
+## Layout
+
+```
+app/
+  config.py      settings and validation
+  api/           webhook, status, health endpoints        (Phase 3)
+  transform/     pure Tive -> PAXAFE transformation        (Phase 1)
+  worker/        SQS worker and sweeper                    (Phase 4)
+  db/            connection pool and all SQL               (Phase 2)
+  messaging/     SQS client ("messaging" avoids shadowing stdlib `queue`)
+migrations/      numbered SQL migrations: the authoritative schema (Phase 2)
+scripts/         operational scripts (service check; migrate and key creation later)
+tests/
+  unit/          no services needed
+  integration/   real Postgres + ElasticMQ
+  fixtures/supplied/  byte-identical copies of the exercise files, verified by SHA256SUMS
+docker/          Postgres init script, ElasticMQ queue config
+```
+
+## Test fixtures
+
+`tests/fixtures/supplied/` holds unmodified copies of the exercise's sample payloads
+and JSON schemas. `SHA256SUMS` records their hashes, and a unit test fails if any copy
+changes. Never edit these files: write new test payloads in the tests themselves.

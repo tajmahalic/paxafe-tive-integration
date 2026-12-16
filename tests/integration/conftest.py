@@ -1,0 +1,74 @@
+"""Integration-test settings and clients.
+
+All targets come from tests/integration/safety.py, which only allows local services
+(the `paxafe_test` database and ElasticMQ). Tests fail loudly if services are down.
+"""
+
+from __future__ import annotations
+
+import psycopg
+import pytest
+from psycopg_pool import ConnectionPool
+
+from app.config import Settings
+from app.messaging.sqs import make_sqs_client
+from tests.integration.safety import (
+    TEST_DLQ,
+    TEST_QUEUE,
+    UnsafeTestTarget,
+    check_queue_url,
+    check_sqs_endpoint,
+    integration_settings,
+)
+
+HINT = "Local services are not reachable. Run `make up` first."
+
+
+@pytest.fixture(scope="session")
+def settings() -> Settings:
+    try:
+        return integration_settings()
+    except UnsafeTestTarget as exc:
+        pytest.exit(f"Refusing to run integration tests: {exc}", returncode=4)
+
+
+@pytest.fixture(scope="session")
+def test_database_url(settings: Settings) -> str:
+    try:
+        psycopg.connect(settings.database_url, connect_timeout=3).close()
+    except psycopg.OperationalError as exc:
+        pytest.fail(f"{HINT}\n{exc}")
+    return settings.database_url
+
+
+@pytest.fixture(scope="session")
+def pool(test_database_url: str):
+    with ConnectionPool(test_database_url, min_size=1, max_size=4, open=True, timeout=5) as p:
+        yield p
+
+
+@pytest.fixture(scope="session")
+def sqs(settings: Settings):
+    client = make_sqs_client(settings)
+    # Belt and braces: check the endpoint boto3 actually resolved, not just our input.
+    check_sqs_endpoint(client.meta.endpoint_url)
+    try:
+        client.list_queues()
+    except Exception as exc:
+        pytest.fail(f"{HINT}\n{exc}")
+    return client
+
+
+@pytest.fixture()
+def test_queues(sqs, settings: Settings):
+    """URLs of the test queue and its DLQ, purged before and after each test."""
+    endpoint = settings.aws_endpoint_url
+    urls = {
+        "queue": check_queue_url(sqs.get_queue_url(QueueName=TEST_QUEUE)["QueueUrl"], endpoint),
+        "dlq": check_queue_url(sqs.get_queue_url(QueueName=TEST_DLQ)["QueueUrl"], endpoint),
+    }
+    for url in urls.values():
+        sqs.purge_queue(QueueUrl=url)
+    yield urls
+    for url in urls.values():
+        sqs.purge_queue(QueueUrl=url)

@@ -1,0 +1,53 @@
+.DEFAULT_GOAL := help
+SHELL := /bin/bash
+COMPOSE := docker compose
+
+.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key
+
+help: ## List targets
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
+
+install: ## Install locked dependencies (Python 3.12) and create .env if missing
+	uv sync --locked
+	@[ -f .env ] || { cp .env.example .env && echo "Created .env from .env.example"; }
+
+up: ## Start Postgres + ElasticMQ and wait until they and the queues are ready
+	$(COMPOSE) up -d --wait
+	uv run python scripts/check_services.py
+
+down: ## Stop services (keeps data)
+	$(COMPOSE) down
+
+reset: ## Stop services and delete all local data
+	$(COMPOSE) down -v
+
+logs: ## Follow service logs
+	$(COMPOSE) logs -f
+
+services: ## Check services and queues without starting anything
+	uv run python scripts/check_services.py
+
+test: ## All tests (integration tests need `make up`)
+	uv run pytest
+
+test-unit: ## Unit tests only (no services needed)
+	uv run pytest -m "not integration"
+
+test-integration: ## Integration tests only (needs `make up`)
+	uv run pytest -m integration
+
+lint: ## Lint and check formatting
+	uv run ruff check .
+	uv run ruff format --check .
+
+format: ## Auto-format and apply safe lint fixes
+	uv run ruff format .
+	uv run ruff check --fix .
+
+check: lint test ## Everything that must pass before work is called done
+
+migrate: ## Apply database migrations (Phase 2)
+	@echo "make migrate: not implemented yet (Phase 2, see PLAN.md)" >&2; exit 2
+
+key: ## Create an API key for an account (Phase 2)
+	@echo "make key: not implemented yet (Phase 2, see PLAN.md)" >&2; exit 2
