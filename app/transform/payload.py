@@ -13,8 +13,8 @@ outcomes, so each field is declared with one of four policies (ADR-010, ADR-026)
 |---------------------|--------------------------------|----------------------------------------|
 | identity field      | DeviceId, DeviceName, epoch    | validation fails: message rejected     |
 | `part(...)`         | Temperature, Location sections | that part is invalid (error recorded)  |
-| `core(...)`         | Celsius, Latitude, Longitude   | error inside its part's section        |
-| `optional_*(...)`   | everything else                | field becomes None, warning recorded   |
+| `Core*`             | Celsius, Latitude, Longitude   | error inside its part's section        |
+| `Opt*`, `Section`   | everything else                | field becomes None, warning recorded   |
 
 Part errors and warnings are collected in the ReadContext passed to model_validate.
 So validation only *fails* for identity problems; everything else is recorded and
@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -61,6 +61,7 @@ class ReadContext:
     identity_warnings: list[Issue] = field(default_factory=list)
     warnings: list[Issue] = field(default_factory=list)  # sensor and location fields
     errors: dict[str, list[Issue]] = field(default_factory=lambda: {"sensor": [], "location": []})
+    sections: list[str] = field(default_factory=list)  # e.g. ["Location", "Accuracy"]
 
 
 def _ctx(info: ValidationInfo) -> ReadContext:
@@ -193,12 +194,29 @@ def _location_method(raw: Any, path: str, ctx: ReadContext) -> str:
 
 
 # --- field policies ------------------------------------------------------------------
+# A field's dotted path ("Location.Accuracy.Meters") is worked out while reading: each
+# section pushes its name while its fields are validated. Nothing is spelt out twice.
 
 
-def core(path: str, convert: Convert, nullable: bool = False) -> BeforeValidator:
+def _path(info: ValidationInfo) -> str:
+    return ".".join([*_ctx(info).sections, str(info.field_name)])
+
+
+def _inside(info: ValidationInfo, handler: Callable[[Any], Any], raw: Any) -> Any:
+    """Validate a section's fields with the section's name on the path."""
+    sections = _ctx(info).sections
+    sections.append(str(info.field_name))
+    try:
+        return handler(raw)
+    finally:
+        sections.pop()
+
+
+def core(convert: Convert, nullable: bool = False) -> BeforeValidator:
     """A field its part can't do without: a bad value is an error in that part."""
 
     def validate(raw: Any, info: ValidationInfo) -> Any:
+        path = _path(info)
         if raw is None:
             if nullable:
                 return None
@@ -208,13 +226,13 @@ def core(path: str, convert: Convert, nullable: bool = False) -> BeforeValidator
     return BeforeValidator(validate)
 
 
-def optional_value(path: str, convert: Convert) -> WrapValidator:
+def optional(convert: Convert) -> WrapValidator:
     """Null or missing gives None silently; a bad value gives None plus a warning."""
 
     def validate(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
         if raw is None:
             return None
-        ctx = _ctx(info)
+        ctx, path = _ctx(info), _path(info)
         try:
             value = convert(raw, path, ctx)
         except PydanticCustomError as exc:
@@ -227,36 +245,32 @@ def optional_value(path: str, convert: Convert) -> WrapValidator:
     return WrapValidator(validate)
 
 
-def optional_section(path: str) -> WrapValidator:
+def _optional_section(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
     """An optional nested object (Humidity, Battery, ...). A non-object is ignored with a
     warning, and every field inside it is then None. Its fields are all optional, so
     validating it never fails."""
-
-    def validate(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
-        if raw is None:
-            return None
-        if not isinstance(raw, dict):
-            _ctx(info).warnings.append(
-                Issue(
-                    "invalid_type",
-                    path,
-                    f"expected an object, got {_type_name(raw)}; set to null",
-                    copy.deepcopy(raw),
-                )
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        _ctx(info).warnings.append(
+            Issue(
+                "invalid_type",
+                _path(info),
+                f"expected an object, got {_type_name(raw)}; set to null",
+                copy.deepcopy(raw),
             )
-            return None
-        return handler(raw)
+        )
+        return None
+    return _inside(info, handler, raw)
 
-    return WrapValidator(validate)
 
-
-def part(path: str, name: str) -> WrapValidator:
+def part(name: str) -> WrapValidator:
     """The section a part depends on (Temperature for sensor, Location for location).
     Any problem in it is recorded as an error of that part, and the field becomes None;
     the other part and the rest of the payload are unaffected."""
 
     def validate(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
-        errors = _ctx(info).errors[name]
+        errors, path = _ctx(info).errors[name], _path(info)
         if raw is None:
             errors.append(Issue("missing", path, f"{path} is required"))
             return None
@@ -271,7 +285,7 @@ def part(path: str, name: str) -> WrapValidator:
             )
             return None
         try:
-            return handler(raw)
+            return _inside(info, handler, raw)
         except ValidationError as exc:
             errors.extend(issues_from(exc, prefix=path))
             return None
@@ -370,6 +384,33 @@ def _entry_time_utc(raw: Any, handler: Callable[[Any], Any], info: ValidationInf
     return raw
 
 
+# --- field types: what a value becomes, and what a bad one means -----------------------
+# Core: a bad value is an error that invalidates the part.
+CoreCelsius = Annotated[Decimal | None, core(number(rules.TEMPERATURE_PLACES), nullable=True)]
+CoreLatitude = Annotated[Decimal, core(number(None, *rules.LATITUDE_RANGE))]  # exact
+CoreLongitude = Annotated[Decimal, core(number(None, *rules.LONGITUDE_RANGE))]  # exact
+# Optional: a bad value becomes None, with a warning.
+OptHumidity = Annotated[
+    Decimal | None, optional(number(rules.HUMIDITY_PLACES, *rules.HUMIDITY_RANGE))
+]
+OptLux = Annotated[Decimal | None, optional(number(rules.LIGHT_PLACES, rules.LIGHT_MIN))]
+# No accelerometer range: the Tive schema only *describes* X/Y/Z as -1..1, and sample #6
+# has Z = 1.001. G has no documented range.
+OptAccel = Annotated[Decimal | None, optional(number(rules.ACCELEROMETER_PLACES))]
+OptProbe = Annotated[Decimal | None, optional(_probe_celsius)]
+OptMetres = Annotated[int | None, optional(_whole_metres)]
+OptLocationMethod = Annotated[str | None, optional(_location_method)]
+OptText = Annotated[str | None, optional(to_string)]
+OptCount = Annotated[int | None, optional(integer(0))]
+OptBattery = Annotated[int | None, optional(integer(*rules.BATTERY_RANGE))]
+OptDbm = Annotated[Decimal | None, optional(number(rules.CELLULAR_DBM_PLACES, *rules.DBM_RANGE))]
+
+# A nested object: Section[HumidityIn]. Optional; a non-object becomes None with a warning.
+_T = TypeVar("_T")
+Section = Annotated[_T | None, WrapValidator(_optional_section)]
+REQUIRED_PART: Any = Field(None, validate_default=True)  # a missing key reaches part()
+
+
 # --- the models ----------------------------------------------------------------------
 
 
@@ -379,110 +420,72 @@ class TiveModel(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="ignore")
 
 
-def _required_part() -> Any:
-    return Field(None, validate_default=True)  # so a missing key reaches the validator
-
-
 class TemperatureIn(TiveModel):
     # The key is required; null is a valid "no reading". Fahrenheit is ignored (ADR-008).
-    Celsius: Annotated[
-        Decimal | None,
-        core("Temperature.Celsius", number(rules.TEMPERATURE_PLACES), nullable=True),
-    ]
+    Celsius: CoreCelsius
 
 
 class HumidityIn(TiveModel):
-    Percentage: Annotated[
-        Decimal | None,
-        optional_value("Humidity.Percentage", number(rules.HUMIDITY_PLACES, *rules.HUMIDITY_RANGE)),
-    ] = None
+    Percentage: OptHumidity = None
 
 
 class LightIn(TiveModel):
-    Lux: Annotated[
-        Decimal | None, optional_value("Light.Lux", number(rules.LIGHT_PLACES, rules.LIGHT_MIN))
-    ] = None
+    Lux: OptLux = None
 
 
 class AccelerometerIn(TiveModel):
-    # No range check: the Tive schema only *describes* X/Y/Z as -1..1, and sample #6 has
-    # Z = 1.001. G has no documented range.
-    X: Annotated[
-        Decimal | None, optional_value("Accelerometer.X", number(rules.ACCELEROMETER_PLACES))
-    ] = None
-    Y: Annotated[
-        Decimal | None, optional_value("Accelerometer.Y", number(rules.ACCELEROMETER_PLACES))
-    ] = None
-    Z: Annotated[
-        Decimal | None, optional_value("Accelerometer.Z", number(rules.ACCELEROMETER_PLACES))
-    ] = None
-    G: Annotated[
-        Decimal | None, optional_value("Accelerometer.G", number(rules.ACCELEROMETER_PLACES))
-    ] = None
+    X: OptAccel = None
+    Y: OptAccel = None
+    Z: OptAccel = None
+    G: OptAccel = None
 
 
 class ProbeTemperatureIn(TiveModel):
-    Celsius: Annotated[
-        Decimal | None, optional_value("ProbeTemperature.Celsius", _probe_celsius)
-    ] = None
+    Celsius: OptProbe = None
 
 
 class AccuracyIn(TiveModel):
     # Meters only: Kilometers/Miles are not converted when Meters is missing (ADR-027).
-    Meters: Annotated[int | None, optional_value("Location.Accuracy.Meters", _whole_metres)] = None
+    Meters: OptMetres = None
 
 
 class LocationIn(TiveModel):
-    # Coordinates are kept exact: the px schema gives no decimal places.
-    Latitude: Annotated[Decimal, core("Location.Latitude", number(None, *rules.LATITUDE_RANGE))]
-    Longitude: Annotated[Decimal, core("Location.Longitude", number(None, *rules.LONGITUDE_RANGE))]
-    Accuracy: Annotated[AccuracyIn | None, optional_section("Location.Accuracy")] = None
-    LocationMethod: Annotated[
-        str | None, optional_value("Location.LocationMethod", _location_method)
-    ] = None
-    FormattedAddress: Annotated[
-        str | None, optional_value("Location.FormattedAddress", to_string)
-    ] = None
-    WifiAccessPointUsedCount: Annotated[
-        int | None, optional_value("Location.WifiAccessPointUsedCount", integer(0))
-    ] = None
+    Latitude: CoreLatitude
+    Longitude: CoreLongitude
+    Accuracy: Section[AccuracyIn] = None
+    LocationMethod: OptLocationMethod = None
+    FormattedAddress: OptText = None
+    WifiAccessPointUsedCount: OptCount = None
 
 
 class BatteryIn(TiveModel):
-    Percentage: Annotated[
-        int | None, optional_value("Battery.Percentage", integer(*rules.BATTERY_RANGE))
-    ] = None
+    Percentage: OptBattery = None
 
 
 class CellularIn(TiveModel):
-    Dbm: Annotated[
-        Decimal | None,
-        optional_value("Cellular.Dbm", number(rules.CELLULAR_DBM_PLACES, *rules.DBM_RANGE)),
-    ] = None
+    Dbm: OptDbm = None
 
 
 class TivePayload(TiveModel):
     """One Tive webhook payload, read and normalized. Field order is validation order,
     which is also the order of errors and warnings."""
 
-    # Identity
+    # Identity: any problem rejects the message.
     DeviceId: Annotated[str, BeforeValidator(_device_id)]  # the IMEI -> device_imei
     DeviceName: Annotated[str, BeforeValidator(_device_name)]  # -> device_id
     EntryTimeEpoch: Annotated[int, BeforeValidator(_epoch_ms)]  # normalized to ms
     AccountId: Annotated[int | None, BeforeValidator(_account_id)] = None
     EntryTimeUtc: Annotated[str | None, WrapValidator(_entry_time_utc)] = None
-    # Sensor
-    Temperature: Annotated[TemperatureIn | None, part("Temperature", "sensor")] = _required_part()
-    Humidity: Annotated[HumidityIn | None, optional_section("Humidity")] = None
-    Light: Annotated[LightIn | None, optional_section("Light")] = None
-    Accelerometer: Annotated[AccelerometerIn | None, optional_section("Accelerometer")] = None
-    ProbeTemperature: Annotated[ProbeTemperatureIn | None, optional_section("ProbeTemperature")] = (
-        None
-    )
-    # Location
-    Location: Annotated[LocationIn | None, part("Location", "location")] = _required_part()
-    Battery: Annotated[BatteryIn | None, optional_section("Battery")] = None
-    Cellular: Annotated[CellularIn | None, optional_section("Cellular")] = None
+    # Sensor part
+    Temperature: Annotated[TemperatureIn | None, part("sensor")] = REQUIRED_PART
+    Humidity: Section[HumidityIn] = None
+    Light: Section[LightIn] = None
+    Accelerometer: Section[AccelerometerIn] = None
+    ProbeTemperature: Section[ProbeTemperatureIn] = None
+    # Location part
+    Location: Annotated[LocationIn | None, part("location")] = REQUIRED_PART
+    Battery: Section[BatteryIn] = None
+    Cellular: Section[CellularIn] = None
     # Ours, stored beside the location record
-    ShipmentId: Annotated[str | None, optional_value("ShipmentId", to_string)] = None
-    PublicShipmentId: Annotated[str | None, optional_value("PublicShipmentId", to_string)] = None
+    ShipmentId: OptText = None
+    PublicShipmentId: OptText = None
