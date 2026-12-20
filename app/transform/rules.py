@@ -36,6 +36,11 @@ LIGHT_MIN = Decimal(0)
 DBM_RANGE = (Decimal(-150), Decimal(-50))
 BATTERY_RANGE = (0, 100)
 
+# ADR-027 (assumption): no real reading is this large. Any number beyond it is refused
+# as out_of_range when read. It keeps absurd values (1E+400) out, and it is far below
+# the point where rounding to any px precision could fail (a test checks that).
+MAX_ABS_READING = Decimal(10) ** 15
+
 # ADR-015 (assumption): probe values that mean "no reading" (0x7FFF / 100, int16 min).
 PROBE_FAULT_CODES = frozenset({Decimal("327.67"), Decimal("-32768")})
 

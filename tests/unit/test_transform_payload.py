@@ -14,6 +14,7 @@ from typing import Any, Union, get_args, get_origin
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from app.transform import transform
 from app.transform.payload import ReadContext, TivePayload
 from tests.unit.transform_helpers import FIXTURES, D, sample, with_fields
 
@@ -74,7 +75,7 @@ def test_sample_1_reads_into_the_model():
     tive = TivePayload.model_validate(sample(1), context=ctx)
     assert tive.DeviceId == "863257063350583" and tive.DeviceName == "A571992"
     assert tive.EntryTimeEpoch == 1739215646000  # 2025-02-10T19:27:26Z
-    assert str(tive.Temperature.Celsius) == "10.08"  # rounded to 2 dp when read
+    assert str(tive.Temperature.Celsius) == "10.078125"  # exact, as sent: not rounded here
     assert str(tive.Location.Latitude) == "40.810562"  # exact
     assert tive.Location.LocationMethod == "wifi"  # Tive's value; mapped later
     assert tive.Battery.Percentage == 65
@@ -101,3 +102,36 @@ def test_the_model_is_frozen():
 def test_validation_requires_a_read_context():
     with pytest.raises(TypeError, match="ReadContext"):
         TivePayload.model_validate(sample(1))
+
+
+def test_input_keeps_exact_values_and_the_records_round_them():
+    """Rounding is a PAXAFE output concern: TivePayload keeps what Tive sent."""
+    tive = TivePayload.model_validate(sample(1), context=ReadContext())
+    assert str(tive.Accelerometer.G) == "0.9901862198596787"
+    assert tive.Location.Accuracy.Meters == 23 and isinstance(tive.Location.Accuracy.Meters, D)
+    result = transform(sample(1))
+    assert str(result.sensor.temperature) == "10.08"
+    assert str(result.sensor.accelerometer.magnitude) == "0.990"
+    assert result.location.location_accuracy == 23
+
+
+def test_field_bounds_are_checked_on_the_exact_value_with_our_code():
+    ctx = ReadContext()
+    tive = TivePayload.model_validate(with_fields(Humidity__Percentage=D("100.04")), context=ctx)
+    assert tive.Humidity.Percentage is None
+    (warning,) = ctx.warnings
+    assert (warning.code, warning.field) == ("out_of_range", "Humidity.Percentage")
+    assert warning.message == "100.04 is above the maximum 100; set to null"
+    assert warning.raw == D("100.04")
+
+
+@pytest.mark.parametrize(
+    ("lux", "accepted"),
+    [(D("1E+15"), True), (D("1000000000000000.1"), False), (D("1E+400"), False)],
+)
+def test_numbers_beyond_the_reading_limit_are_refused(lux, accepted):
+    ctx = ReadContext()
+    tive = TivePayload.model_validate(with_fields(Light__Lux=lux), context=ctx)
+    assert (tive.Light.Lux == lux) is accepted
+    if not accepted:
+        assert [(w.code, w.field) for w in ctx.warnings] == [("out_of_range", "Light.Lux")]

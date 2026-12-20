@@ -33,3 +33,7 @@ def round_half_up(value: Decimal, places: int) -> Decimal:
 def round_to_int(value: Decimal) -> int:
     """Round half away from zero to a whole number."""
     return int(round_half_up(value, 0))
+
+
+def round_or_none(value: Decimal | None, places: int) -> Decimal | None:
+    return None if value is None else round_half_up(value, places)

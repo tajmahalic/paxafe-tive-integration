@@ -20,10 +20,10 @@ Part errors and warnings are collected in the ReadContext passed to model_valida
 So validation only *fails* for identity problems; everything else is recorded and
 the model is still built.
 
-Values are normalized as they are read: numbers become exact Decimals, rounded half
-away from zero to the px precision; ranges are checked on the value as sent; epoch
-seconds become milliseconds (ADR-012); clean numeric strings are accepted with a
-warning (ADR-013).
+Values are kept as sent: numbers become exact Decimals (not rounded here; the PAXAFE
+records round them), and ranges are pydantic Field(ge=, le=) constraints checked on
+that exact value. Two things are normalized while reading: epoch seconds become
+milliseconds (ADR-012), and clean numeric strings are accepted with a warning (ADR-013).
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ from pydantic_core import PydanticCustomError
 
 from app.transform import rules
 from app.transform.result import Issue
-from app.transform.rounding import NumberTooLarge, round_half_up
 
 # --- where findings go -------------------------------------------------------------
 
@@ -85,6 +84,24 @@ def issues_from(exc: ValidationError, prefix: str = "") -> list[Issue]:
         else:
             found.append(Issue(error["type"], path, error["msg"], copy.deepcopy(error["input"])))
     return found
+
+
+_BOUND_MESSAGES = {
+    "greater_than_equal": ("ge", "below the minimum"),
+    "less_than_equal": ("le", "above the maximum"),
+}
+
+
+def _bound_problem(exc: ValidationError) -> PydanticCustomError:
+    """A Field(ge=, le=) violation, reported with our own code (out_of_range).
+
+    Uses the first error only. That is complete for our fields: each is a single scalar
+    with at most two bounds, and a value can't break both, so there is one error."""
+    error = exc.errors()[0]
+    if error["type"] in _BOUND_MESSAGES:
+        key, words = _BOUND_MESSAGES[error["type"]]
+        return problem("out_of_range", f"{error['input']} is {words} {error['ctx'][key]}")
+    return problem(error["type"], error["msg"])
 
 
 def _type_name(raw: Any) -> str:
@@ -147,49 +164,21 @@ def to_string(raw: Any, path: str, ctx: ReadContext) -> str:
     return raw
 
 
-def _check_range[T](value: T, low: Any, high: Any) -> T:
-    if (low is not None and value < low) or (high is not None and value > high):
-        bounds = f"[{'' if low is None else low}, {'' if high is None else high}]"
-        raise problem("out_of_range", f"{value} is outside {bounds}")
+def decimal(raw: Any, path: str, ctx: ReadContext) -> Decimal:
+    """An exact Decimal, as sent: not rounded here (the PAXAFE records round it). Ranges
+    are Field(ge=, le=) constraints on the field. Beyond those, any number larger than
+    rules.MAX_ABS_READING is refused: no real reading is that large."""
+    value = to_decimal(raw, path, ctx)
+    if abs(value) > rules.MAX_ABS_READING:
+        raise problem("out_of_range", f"{value} is too large to be a reading")
     return value
 
 
-def _round(value: Decimal, places: int) -> Decimal:
-    try:
-        return round_half_up(value, places)
-    except NumberTooLarge:
-        raise problem("out_of_range", f"{value} is too large") from None
-
-
-def number(places: int | None = None, low: Any = None, high: Any = None) -> Convert:
-    """Decimal, range-checked on the exact value as sent, then rounded to `places`."""
-
-    def convert(raw: Any, path: str, ctx: ReadContext) -> Decimal:
-        exact = _check_range(to_decimal(raw, path, ctx), low, high)
-        if places is None:
-            return exact.copy_abs() if exact.is_zero() else exact  # -0.0 -> 0.0
-        return _round(exact, places)
-
-    return convert
-
-
-def integer(low: Any = None, high: Any = None) -> Convert:
-    def convert(raw: Any, path: str, ctx: ReadContext) -> int:
-        return _check_range(to_integer(raw, path, ctx), low, high)
-
-    return convert
-
-
-def _whole_metres(raw: Any, path: str, ctx: ReadContext) -> int:
-    exact = _check_range(to_decimal(raw, path, ctx), Decimal(0), None)
-    return int(_round(exact, 0))
-
-
 def _probe_celsius(raw: Any, path: str, ctx: ReadContext) -> Decimal:
-    exact = to_decimal(raw, path, ctx)
-    if exact in rules.PROBE_FAULT_CODES:  # ADR-015, compared exactly, before rounding
+    value = decimal(raw, path, ctx)
+    if value in rules.PROBE_FAULT_CODES:  # ADR-015, compared exactly, as sent
         raise problem("probe_fault_code", f"probe fault code {raw} means no reading")
-    return _round(exact, rules.PROBE_PLACES)
+    return value
 
 
 def _location_method(raw: Any, path: str, ctx: ReadContext) -> str:
@@ -218,18 +207,29 @@ def _inside(info: ValidationInfo, handler: Callable[[Any], Any], raw: Any) -> An
         sections.pop()
 
 
-def core(convert: Convert, nullable: bool = False) -> BeforeValidator:
+def _converted(
+    raw: Any, convert: Convert, handler: Callable[[Any], Any], info: ValidationInfo
+) -> Any:
+    """Convert the raw value, then let pydantic check the field's Field(ge=, le=) bounds
+    on the exact result. Any problem is raised with our own code."""
+    value = convert(raw, _path(info), _ctx(info))
+    try:
+        return handler(value)
+    except ValidationError as exc:
+        raise _bound_problem(exc) from None
+
+
+def core(convert: Convert, nullable: bool = False) -> WrapValidator:
     """A field its part can't do without: a bad value is an error in that part."""
 
-    def validate(raw: Any, info: ValidationInfo) -> Any:
-        path = _path(info)
+    def validate(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
         if raw is None:
             if nullable:
                 return None
-            raise problem("missing", f"{path} is required")
-        return convert(raw, path, _ctx(info))
+            raise problem("missing", f"{_path(info)} is required")
+        return _converted(raw, convert, handler, info)
 
-    return BeforeValidator(validate)
+    return WrapValidator(validate)
 
 
 def optional(convert: Convert) -> WrapValidator:
@@ -238,15 +238,13 @@ def optional(convert: Convert) -> WrapValidator:
     def validate(raw: Any, handler: Callable[[Any], Any], info: ValidationInfo) -> Any:
         if raw is None:
             return None
-        ctx, path = _ctx(info), _path(info)
         try:
-            value = convert(raw, path, ctx)
+            return _converted(raw, convert, handler, info)
         except PydanticCustomError as exc:
-            ctx.warnings.append(
-                Issue(exc.type, path, exc.message() + "; set to null", copy.deepcopy(raw))
+            _ctx(info).warnings.append(
+                Issue(exc.type, _path(info), exc.message() + "; set to null", copy.deepcopy(raw))
             )
             return None
-        return handler(value)
 
     return WrapValidator(validate)
 
@@ -391,25 +389,43 @@ def _entry_time_utc(raw: Any, handler: Callable[[Any], Any], info: ValidationInf
 
 
 # --- field types: what a value becomes, and what a bad one means -----------------------
+# Values are kept exactly as sent; the PAXAFE records round them (sensor.py, location.py).
+# Bounds are pydantic Field constraints, checked on the exact value (humidity 100.04 is
+# out of range even though it would round to 100.0).
+#
 # Core: a bad value is an error that invalidates the part.
-CoreCelsius = Annotated[Decimal | None, core(number(rules.TEMPERATURE_PLACES), nullable=True)]
-CoreLatitude = Annotated[Decimal, core(number(None, *rules.LATITUDE_RANGE))]  # exact
-CoreLongitude = Annotated[Decimal, core(number(None, *rules.LONGITUDE_RANGE))]  # exact
+CoreCelsius = Annotated[Decimal | None, core(decimal, nullable=True)]
+CoreLatitude = Annotated[
+    Decimal, Field(ge=rules.LATITUDE_RANGE[0], le=rules.LATITUDE_RANGE[1]), core(decimal)
+]
+CoreLongitude = Annotated[
+    Decimal, Field(ge=rules.LONGITUDE_RANGE[0], le=rules.LONGITUDE_RANGE[1]), core(decimal)
+]
 # Optional: a bad value becomes None, with a warning.
 OptHumidity = Annotated[
-    Decimal | None, optional(number(rules.HUMIDITY_PLACES, *rules.HUMIDITY_RANGE))
+    Decimal | None,
+    Field(ge=rules.HUMIDITY_RANGE[0], le=rules.HUMIDITY_RANGE[1]),
+    optional(decimal),
 ]
-OptLux = Annotated[Decimal | None, optional(number(rules.LIGHT_PLACES, rules.LIGHT_MIN))]
+OptLux = Annotated[Decimal | None, Field(ge=rules.LIGHT_MIN), optional(decimal)]
 # No accelerometer range: the Tive schema only *describes* X/Y/Z as -1..1, and sample #6
 # has Z = 1.001. G has no documented range.
-OptAccel = Annotated[Decimal | None, optional(number(rules.ACCELEROMETER_PLACES))]
+OptAccel = Annotated[Decimal | None, optional(decimal)]
 OptProbe = Annotated[Decimal | None, optional(_probe_celsius)]
-OptMetres = Annotated[int | None, optional(_whole_metres)]
+OptMetres = Annotated[Decimal | None, Field(ge=0), optional(decimal)]
 OptLocationMethod = Annotated[str | None, optional(_location_method)]
 OptText = Annotated[str | None, optional(to_string)]
-OptCount = Annotated[int | None, optional(integer(0))]
-OptBattery = Annotated[int | None, optional(integer(*rules.BATTERY_RANGE))]
-OptDbm = Annotated[Decimal | None, optional(number(rules.CELLULAR_DBM_PLACES, *rules.DBM_RANGE))]
+OptCount = Annotated[int | None, Field(ge=0), optional(to_integer)]
+OptBattery = Annotated[
+    int | None,
+    Field(ge=rules.BATTERY_RANGE[0], le=rules.BATTERY_RANGE[1]),
+    optional(to_integer),
+]
+OptDbm = Annotated[
+    Decimal | None,
+    Field(ge=rules.DBM_RANGE[0], le=rules.DBM_RANGE[1]),
+    optional(decimal),
+]
 
 # A nested object: Section[HumidityIn]. Optional; a non-object becomes None with a warning.
 _T = TypeVar("_T")
