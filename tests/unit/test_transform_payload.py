@@ -1,0 +1,103 @@
+"""The pydantic Tive input model (payload.py) against the supplied Tive schema.
+
+Unmapped Tive fields are ignored (extra="ignore"), so a misspelt field name in the model
+would silently read as "always missing". These tests fail instead. Behaviour (what each
+field's value becomes) is covered by the sensor, location and identity tests.
+"""
+
+from __future__ import annotations
+
+import json
+from types import UnionType
+from typing import Any, Union, get_args, get_origin
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from app.transform.payload import ReadContext, TivePayload
+from tests.unit.transform_helpers import FIXTURES, D, sample, with_fields
+
+TIVE_SCHEMA = json.loads((FIXTURES / "tive-incoming-schema.json").read_text())
+
+
+def _nested_model(annotation: Any) -> type[BaseModel] | None:
+    """The input model inside `SomeIn | None`, if there is one."""
+    members = get_args(annotation) if get_origin(annotation) in (Union, UnionType) else ()
+    for member in members or (annotation,):
+        if isinstance(member, type) and issubclass(member, BaseModel):
+            return member
+    return None
+
+
+def _walk(model: type[BaseModel], schema: dict[str, Any], path: str = ""):
+    """Yield (path, model, schema) for the model and every nested input model."""
+    yield path, model, schema
+    for name, info in model.model_fields.items():
+        nested = _nested_model(info.annotation)
+        if nested is not None:
+            yield from _walk(nested, schema["properties"][name], f"{path}{name}.")
+
+
+def test_every_model_field_exists_in_the_tive_schema():
+    for path, model, schema in _walk(TivePayload, TIVE_SCHEMA):
+        unknown = set(model.model_fields) - set(schema["properties"])
+        assert not unknown, f"{path or 'payload'} has fields not in the Tive schema: {unknown}"
+
+
+def test_every_field_the_tive_schema_requires_is_read():
+    for path, model, schema in _walk(TivePayload, TIVE_SCHEMA):
+        missing = set(schema.get("required", [])) - set(model.model_fields)
+        assert not missing, f"{path or 'payload'} does not read required fields {missing}"
+
+
+def test_the_walk_reaches_every_nested_model():
+    paths = {path for path, _, _ in _walk(TivePayload, TIVE_SCHEMA)}
+    assert paths == {
+        "",
+        "Temperature.",
+        "Humidity.",
+        "Light.",
+        "Accelerometer.",
+        "ProbeTemperature.",
+        "Location.",
+        "Location.Accuracy.",
+        "Battery.",
+        "Cellular.",
+    }
+
+
+# --- reading a payload directly ------------------------------------------------------
+
+
+def test_sample_1_reads_into_the_model():
+    ctx = ReadContext()
+    tive = TivePayload.model_validate(sample(1), context=ctx)
+    assert tive.DeviceId == "863257063350583" and tive.DeviceName == "A571992"
+    assert tive.EntryTimeEpoch == 1739215646000  # 2025-02-10T19:27:26Z
+    assert str(tive.Temperature.Celsius) == "10.08"  # rounded to 2 dp when read
+    assert str(tive.Location.Latitude) == "40.810562"  # exact
+    assert tive.Location.LocationMethod == "wifi"  # Tive's value; mapped later
+    assert tive.Battery.Percentage == 65
+    assert ctx.warnings == [] and ctx.errors == {"sensor": [], "location": []}
+
+
+def test_only_identity_problems_fail_validation():
+    ctx = ReadContext()
+    bad_parts = with_fields(Location__Latitude=D("95"), Temperature="hot", Battery__Percentage=101)
+    tive = TivePayload.model_validate(bad_parts, context=ctx)  # does not raise
+    assert tive.Location is None and tive.Temperature is None and tive.Battery.Percentage is None
+    assert [i.field for i in ctx.errors["location"]] == ["Location.Latitude"]
+    assert [i.field for i in ctx.errors["sensor"]] == ["Temperature"]
+    with pytest.raises(ValidationError):
+        TivePayload.model_validate(with_fields(DeviceId="123"), context=ReadContext())
+
+
+def test_the_model_is_frozen():
+    tive = TivePayload.model_validate(sample(1), context=ReadContext())
+    with pytest.raises(ValidationError):
+        tive.DeviceName = "other"
+
+
+def test_validation_requires_a_read_context():
+    with pytest.raises(TypeError, match="ReadContext"):
+        TivePayload.model_validate(sample(1))

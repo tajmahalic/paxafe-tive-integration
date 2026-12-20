@@ -2,9 +2,11 @@
 
 Steps:
 1. The payload must be a JSON object.
-2. Identity (DeviceId, DeviceName, EntryTimeEpoch, AccountId). Any problem rejects the
-   message, and neither part is built (ADR-010).
-3. Sensor and location are built independently; either can be invalid alone.
+2. Validate it as a TivePayload (payload.py). Validation fails only for identity
+   problems (DeviceId, DeviceName, EntryTimeEpoch, AccountId): every record needs these,
+   so the message is rejected and neither part is built (ADR-010).
+3. Otherwise build each part whose section was valid: Temperature for the sensor
+   record, Location for the location record. Either can be invalid alone.
 
 The payload is never modified, and nothing outside it (clock, environment, earlier
 messages) affects the result.
@@ -14,9 +16,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.transform.identity import read_identity
+from pydantic import ValidationError
+
 from app.transform.location import build_location
-from app.transform.result import Issue, TransformResult
+from app.transform.payload import ReadContext, TivePayload, issues_from
+from app.transform.result import Identity, Issue, TransformResult
 from app.transform.sensor import build_sensor
 
 
@@ -26,24 +30,31 @@ def transform(payload: Any) -> TransformResult:
         error = Issue("invalid_type", "$", f"payload must be a JSON object, got {kind}")
         return TransformResult(None, None, None, identity_errors=(error,))
 
-    warnings: list[Issue] = []
-    # Identity: which device sent this and when. DeviceName -> device_id, DeviceId (the
-    # IMEI) -> device_imei, EntryTimeEpoch -> timestamp in ms (when the tracker took the
-    # reading), plus AccountId if present. Every record needs these, so any problem here
-    # rejects the whole message.
-    identity, identity_errors = read_identity(payload, warnings)
-    if identity is None:
+    ctx = ReadContext()
+    try:
+        tive = TivePayload.model_validate(payload, context=ctx)
+    except ValidationError as exc:
         return TransformResult(
-            None, None, None, identity_errors=tuple(identity_errors), warnings=tuple(warnings)
+            None,
+            None,
+            None,
+            identity_errors=tuple(issues_from(exc)),
+            warnings=tuple(ctx.identity_warnings),
         )
 
-    sensor, sensor_errors = build_sensor(payload, identity, warnings)
-    location, location_errors = build_location(payload, identity, warnings)
+    identity = Identity(
+        device_id=tive.DeviceName,
+        device_imei=tive.DeviceId,
+        timestamp_ms=tive.EntryTimeEpoch,
+        payload_account_id=tive.AccountId,
+    )
+    sensor_errors = ctx.errors["sensor"]
+    location_errors = ctx.errors["location"]
     return TransformResult(
         identity=identity,
-        sensor=sensor,
-        location=location,
+        sensor=None if sensor_errors else build_sensor(tive, identity),
+        location=None if location_errors else build_location(tive, identity),
         sensor_errors=tuple(sensor_errors),
         location_errors=tuple(location_errors),
-        warnings=tuple(warnings),
+        warnings=tuple(ctx.identity_warnings + ctx.warnings),
     )

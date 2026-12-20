@@ -124,10 +124,11 @@ result.sensor.record.model_dump()  # dict with exact Decimals (for Postgres)
 result.sensor.record.model_dump_json()  # JSON with numbers, as the px schema expects
 ```
 
-The output records are strict, frozen pydantic models in `app/transform/models.py`
-(`SensorRecord`, `LocationRecord`). They mirror the supplied px JSON Schemas field for
-field, and `tests/unit/test_transform_models.py` fails if a model and its schema drift
-apart. Rounding is half away from zero on exact decimals. Mapping tables are at the top
+Pydantic models sit at both edges (ADR-028). `app/transform/payload.py` reads the Tive
+payload into `TivePayload`, using Tive's field names; each field declares whether a bad
+value rejects the message, invalidates one part, or becomes null with a warning.
+`app/transform/models.py` holds the output records (`SensorRecord`, `LocationRecord`),
+which mirror the supplied px JSON Schemas. Tests tie each model to its supplied schema. Rounding is half away from zero on exact decimals. Mapping tables are at the top
 of `sensor.py` and `location.py`, and every threshold or assumption is in `rules.py`.
 
 ## Test fixtures
