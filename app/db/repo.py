@@ -155,3 +155,31 @@ def mark_failed(
 def event_status(conn: psycopg.Connection, event_id: UUID) -> str | None:
     row = conn.execute("SELECT status FROM ingest_events WHERE id = %s", (event_id,)).fetchone()
     return row[0] if row else None
+
+
+# --- status endpoint -----------------------------------------------------------
+
+
+def get_ingestion(conn: psycopg.Connection, event_id: UUID, account_id: int) -> dict | None:
+    """One event as the status endpoint needs it, or None if it does not exist IN THIS
+    ACCOUNT. Another account's event and an unknown id look the same to the caller."""
+    cur = conn.execute(
+        """SELECT id, status, received_at, status_changed_at, attempts, sensor_outcome,
+                  location_outcome, errors, warnings, sensor_data, location_data
+           FROM ingest_events WHERE id = %s AND account_id = %s""",
+        (event_id, account_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    event = dict(zip([c.name for c in cur.description], row, strict=True))
+    cur = conn.execute(
+        """SELECT part, kept_ingest_event_id, losing_ingest_event_id, differences, detected_at
+           FROM reading_conflicts
+           WHERE account_id = %s AND %s IN (kept_ingest_event_id, losing_ingest_event_id)
+           ORDER BY id""",
+        (account_id, event_id),
+    )
+    names = [c.name for c in cur.description]
+    event["conflicts"] = [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
+    return event

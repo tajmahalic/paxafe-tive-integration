@@ -1,1 +1,1 @@
-"""HTTP layer: webhook, ingestion status and health endpoints (Phase 3)."""
+"""HTTP API: the Tive webhook, the ingestion status endpoint and health (Phase 3)."""
