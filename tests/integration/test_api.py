@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal as D
+from threading import Event
+from time import monotonic
 from uuid import UUID
 
 import psycopg
@@ -213,6 +215,34 @@ def test_queue_down_still_accepts_as_received(api_settings, keys, db):
         polled = client.get(r.json()["status_url"], headers={"x-api-key": keys["478"]})
         assert polled.json()["status"] == "received"
     assert db.execute("SELECT status FROM ingest_events").fetchone()[0] == "received"
+
+
+def test_slow_queue_returns_pollable_id_within_sender_deadline(client, keys, db, monkeypatch):
+    entered, release = Event(), Event()
+
+    def slow_send(**kwargs):
+        entered.set()
+        release.wait(12)
+
+    monkeypatch.setattr(client.app.state.sqs, "send_message", slow_send)
+    started = monotonic()
+    try:
+        response = post(client, SAMPLE_1, keys["478"])
+        assert monotonic() - started < 10
+        assert entered.is_set()
+        assert response.status_code == 202
+        body = response.json()
+        assert body["status"] == "received"
+        event_id = UUID(body["ingest_event_id"])
+        assert body["status_url"] == f"/api/ingestions/{event_id}"
+        assert db.execute(
+            "SELECT status FROM ingest_events WHERE id = %s", (event_id,)
+        ).fetchone() == ("received",)
+        polled = client.get(body["status_url"], headers={"x-api-key": keys["478"]})
+        assert polled.status_code == 200
+        assert polled.json()["status"] == "received"
+    finally:
+        release.set()
 
 
 def test_database_down_gets_503(api_settings):

@@ -128,7 +128,11 @@ curl -s -X POST localhost:8000/api/webhook/tive -H "x-api-key: $KEY" --data @pay
 curl -s localhost:8000/api/ingestions/<id> -H "x-api-key: $KEY"
 ```
 
-`received` means the queue was down; the sweeper (Phase 4) enqueues it. Don't resend.
+`received` means the payload is committed and enqueue was not confirmed within the
+webhook's budget. The webhook uses one SQS attempt and waits up to 2 seconds after
+the commit, stopping by 8 seconds from handler entry. A send may still complete
+after the response. The Phase 4 sweeper retries unconfirmed events, and the worker
+handles repeat delivery by ingestion ID. Use the status URL to poll; don't resend.
 Errors look like `{"error": {"code", "message"}, "request_id"}`, and every response has
 an `X-Request-ID` header that matches the log lines. Details: ARCHITECTURE §4, ADR-031.
 

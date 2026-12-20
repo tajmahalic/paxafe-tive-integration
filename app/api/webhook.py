@@ -20,8 +20,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from time import monotonic
 from typing import Any
 
+import anyio
 import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Request, Response
@@ -38,6 +40,10 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 WEBHOOK_PATH = "/api/webhook/tive"
+# Allow at most 2 s after the commit, and stop waiting by 8 s from handler entry.
+# The sender has a 10 s deadline. Leave 2 s for transport and response handling.
+QUEUE_WAIT_SECONDS = 2.0
+POST_COMMIT_CUTOFF_SECONDS = 8.0
 # Real Tive payloads nest 3 levels deep. Anything far deeper is refused before it can
 # exhaust recursion in the parser or the JSON writer.
 MAX_DEPTH = 64
@@ -47,6 +53,7 @@ _UNSTORABLE_TEXT = re.compile("[\x00\ud800-\udfff]")
 
 @router.post(WEBHOOK_PATH, status_code=202)
 async def receive_tive_webhook(request: Request) -> Response:
+    started = monotonic()
     key = await run_in_threadpool(authenticate, request)
     body = await _read_body(request, request.app.state.settings.max_body_bytes)
     payload = _parse_object(body)
@@ -54,9 +61,7 @@ async def receive_tive_webhook(request: Request) -> Response:
     digest = hashlib.sha256(exact_dumps(payload, sort_keys=True).encode()).digest()
 
     event = await run_in_threadpool(_save, request, key, payload, digest)  # T1, committed
-    sent = await run_in_threadpool(_publish, request, event)
-    if sent:
-        await run_in_threadpool(_confirm_queued, request, event)  # T2
+    sent = await _enqueue_within_budget(request, event, started)
     status = "queued" if sent else "received"
     log.info(
         "webhook accepted",
@@ -138,6 +143,27 @@ def _save(request: Request, key: repo.ApiKey, payload: dict, digest: bytes) -> r
         raise ApiError(
             400, "number_out_of_range", "a number is too large or too small to be stored"
         ) from None
+
+
+async def _enqueue_within_budget(request: Request, event: repo.NewEvent, started: float) -> bool:
+    remaining = min(QUEUE_WAIT_SECONDS, started + POST_COMMIT_CUTOFF_SECONDS - monotonic())
+    if remaining > 0:
+        # Socket timeouts apply to individual I/O operations. Bound the request's
+        # wait independently, including thread acquisition and SDK overhead.
+        with anyio.move_on_after(remaining):
+            sent = await anyio.to_thread.run_sync(_publish, request, event, abandon_on_cancel=True)
+            if sent:
+                await anyio.to_thread.run_sync(
+                    _confirm_queued, request, event, abandon_on_cancel=True
+                )
+            return sent
+    # boto3 may finish after we stop waiting. SQS delivery can be duplicated,
+    # and Phase 4's worker/sweeper must handle that by ingestion ID.
+    log.warning(
+        "enqueue budget exhausted; returning received",
+        extra={"fields": {"ingest_event_id": str(event.id)}},
+    )
+    return False
 
 
 def _publish(request: Request, event: repo.NewEvent) -> bool:

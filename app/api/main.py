@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pool.open(wait=False)
         app.state.settings = settings
         app.state.pool = pool
-        app.state.sqs = make_sqs_client(settings)
+        app.state.sqs = make_sqs_client(settings, total_attempts=1)
         try:
             yield
         finally:

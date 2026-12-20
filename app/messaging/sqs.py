@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 
-def make_sqs_client(settings: Settings) -> BaseClient:
+def make_sqs_client(settings: Settings, *, total_attempts: int = 3) -> BaseClient:
     credentials: dict[str, str] = {}
     if settings.aws_access_key_id and settings.aws_secret_access_key:
         credentials = {
@@ -33,7 +33,7 @@ def make_sqs_client(settings: Settings) -> BaseClient:
         config=Config(
             connect_timeout=timeout,
             read_timeout=timeout,
-            retries={"max_attempts": 2, "mode": "standard"},
+            retries={"total_max_attempts": total_attempts, "mode": "standard"},
         ),
         **credentials,
     )
