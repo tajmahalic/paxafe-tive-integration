@@ -254,3 +254,12 @@ def test_shipment_ids_are_none_when_the_location_record_is_invalid():
     assert result.location is None
     assert result.shipment_id is None and result.public_shipment_id is None
     assert run().shipment_id is not None  # sample #1 does have one
+
+
+def test_an_absurdly_long_integer_string_is_an_optional_field_problem_not_a_rejection():
+    """Python refuses int() on strings over 4,300 digits. That must stay a warning on the
+    optional field, not escape and reject the whole message."""
+    result = run(Battery__Percentage="1" * 5000)
+    assert result.identity_errors == ()
+    assert result.location is not None and result.location.battery_level is None
+    assert codes(result.warnings) == [("out_of_range", "Battery.Percentage")]

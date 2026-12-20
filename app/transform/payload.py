@@ -128,10 +128,16 @@ def to_integer(raw: Any, path: str, ctx: ReadContext) -> int:
     if isinstance(raw, int):
         return raw
     if isinstance(raw, str) and _CLEAN_INTEGER.fullmatch(raw):
+        try:
+            value = int(raw)
+        except ValueError:  # Python refuses integer strings over 4,300 digits
+            raise problem(
+                "out_of_range", f"integer string of {len(raw)} digits is too long"
+            ) from None
         ctx.warnings.append(
             Issue("numeric_string_coerced", path, f"numeric string {raw!r} read as an integer", raw)
         )
-        return int(raw)
+        return value
     raise problem("invalid_type", f"expected an integer, got {_type_name(raw)} {raw!r}")
 
 
