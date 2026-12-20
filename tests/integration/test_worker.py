@@ -89,7 +89,9 @@ def test_samples_and_metadata(db, key, worker_pool):
     ids = [insert(db, key, payload) for payload in SAMPLES]
     for event_id in ids:
         finish(worker_pool, event_id)
-    actual = [ingestion_body(repo.get_ingestion(db, event_id, 478)) for event_id in ids]
+    actual = [
+        ingestion_body(repo.get_ingestion(db, event_id, 478)).model_dump() for event_id in ids
+    ]
     assert [event["status"] for event in actual] == [
         "processed",
         "conflict",
