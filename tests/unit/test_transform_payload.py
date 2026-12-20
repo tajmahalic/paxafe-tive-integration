@@ -123,3 +123,15 @@ def test_field_bounds_are_checked_on_the_exact_value_with_our_code():
     assert (warning.code, warning.field) == ("out_of_range", "Humidity.Percentage")
     assert warning.message == "100.04 is above the maximum 100; set to null"
     assert warning.raw == D("100.04")
+
+
+@pytest.mark.parametrize(
+    ("lux", "accepted"),
+    [(D("1E+15"), True), (D("1000000000000000.1"), False), (D("1E+400"), False)],
+)
+def test_numbers_beyond_the_reading_limit_are_refused(lux, accepted):
+    ctx = ReadContext()
+    tive = TivePayload.model_validate(with_fields(Light__Lux=lux), context=ctx)
+    assert (tive.Light.Lux == lux) is accepted
+    if not accepted:
+        assert [(w.code, w.field) for w in ctx.warnings] == [("out_of_range", "Light.Lux")]

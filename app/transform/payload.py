@@ -49,7 +49,6 @@ from pydantic_core import PydanticCustomError
 
 from app.transform import rules
 from app.transform.result import Issue
-from app.transform.rounding import can_round
 
 # --- where findings go -------------------------------------------------------------
 
@@ -94,7 +93,10 @@ _BOUND_MESSAGES = {
 
 
 def _bound_problem(exc: ValidationError) -> PydanticCustomError:
-    """A Field(ge=, le=) violation, reported with our own code (out_of_range)."""
+    """A Field(ge=, le=) violation, reported with our own code (out_of_range).
+
+    Uses the first error only. That is complete for our fields: each is a single scalar
+    with at most two bounds, and a value can't break both, so there is one error."""
     error = exc.errors()[0]
     if error["type"] in _BOUND_MESSAGES:
         key, words = _BOUND_MESSAGES[error["type"]]
@@ -162,22 +164,18 @@ def to_string(raw: Any, path: str, ctx: ReadContext) -> str:
     return raw
 
 
-def decimal(places: int | None = None) -> Convert:
-    """An exact Decimal, as sent. Ranges are Field(ge=, le=) constraints on the field.
-    `places` is the precision the PAXAFE record will round to: checked here so that
-    rounding later cannot fail on an absurdly large number."""
-
-    def convert(raw: Any, path: str, ctx: ReadContext) -> Decimal:
-        value = to_decimal(raw, path, ctx)
-        if places is not None and not can_round(value, places):
-            raise problem("out_of_range", f"{value} is too large")
-        return value
-
-    return convert
+def decimal(raw: Any, path: str, ctx: ReadContext) -> Decimal:
+    """An exact Decimal, as sent: not rounded here (the PAXAFE records round it). Ranges
+    are Field(ge=, le=) constraints on the field. Beyond those, any number larger than
+    rules.MAX_ABS_READING is refused: no real reading is that large."""
+    value = to_decimal(raw, path, ctx)
+    if abs(value) > rules.MAX_ABS_READING:
+        raise problem("out_of_range", f"{value} is too large to be a reading")
+    return value
 
 
 def _probe_celsius(raw: Any, path: str, ctx: ReadContext) -> Decimal:
-    value = decimal(rules.PROBE_PLACES)(raw, path, ctx)
+    value = decimal(raw, path, ctx)
     if value in rules.PROBE_FAULT_CODES:  # ADR-015, compared exactly, as sent
         raise problem("probe_fault_code", f"probe fault code {raw} means no reading")
     return value
@@ -396,25 +394,25 @@ def _entry_time_utc(raw: Any, handler: Callable[[Any], Any], info: ValidationInf
 # out of range even though it would round to 100.0).
 #
 # Core: a bad value is an error that invalidates the part.
-CoreCelsius = Annotated[Decimal | None, core(decimal(rules.TEMPERATURE_PLACES), nullable=True)]
+CoreCelsius = Annotated[Decimal | None, core(decimal, nullable=True)]
 CoreLatitude = Annotated[
-    Decimal, Field(ge=rules.LATITUDE_RANGE[0], le=rules.LATITUDE_RANGE[1]), core(decimal())
+    Decimal, Field(ge=rules.LATITUDE_RANGE[0], le=rules.LATITUDE_RANGE[1]), core(decimal)
 ]
 CoreLongitude = Annotated[
-    Decimal, Field(ge=rules.LONGITUDE_RANGE[0], le=rules.LONGITUDE_RANGE[1]), core(decimal())
+    Decimal, Field(ge=rules.LONGITUDE_RANGE[0], le=rules.LONGITUDE_RANGE[1]), core(decimal)
 ]
 # Optional: a bad value becomes None, with a warning.
 OptHumidity = Annotated[
     Decimal | None,
     Field(ge=rules.HUMIDITY_RANGE[0], le=rules.HUMIDITY_RANGE[1]),
-    optional(decimal(rules.HUMIDITY_PLACES)),
+    optional(decimal),
 ]
-OptLux = Annotated[Decimal | None, Field(ge=rules.LIGHT_MIN), optional(decimal(rules.LIGHT_PLACES))]
+OptLux = Annotated[Decimal | None, Field(ge=rules.LIGHT_MIN), optional(decimal)]
 # No accelerometer range: the Tive schema only *describes* X/Y/Z as -1..1, and sample #6
 # has Z = 1.001. G has no documented range.
-OptAccel = Annotated[Decimal | None, optional(decimal(rules.ACCELEROMETER_PLACES))]
+OptAccel = Annotated[Decimal | None, optional(decimal)]
 OptProbe = Annotated[Decimal | None, optional(_probe_celsius)]
-OptMetres = Annotated[Decimal | None, Field(ge=0), optional(decimal(0))]
+OptMetres = Annotated[Decimal | None, Field(ge=0), optional(decimal)]
 OptLocationMethod = Annotated[str | None, optional(_location_method)]
 OptText = Annotated[str | None, optional(to_string)]
 OptCount = Annotated[int | None, Field(ge=0), optional(to_integer)]
@@ -426,7 +424,7 @@ OptBattery = Annotated[
 OptDbm = Annotated[
     Decimal | None,
     Field(ge=rules.DBM_RANGE[0], le=rules.DBM_RANGE[1]),
-    optional(decimal(rules.CELLULAR_DBM_PLACES)),
+    optional(decimal),
 ]
 
 # A nested object: Section[HumidityIn]. Optional; a non-object becomes None with a warning.

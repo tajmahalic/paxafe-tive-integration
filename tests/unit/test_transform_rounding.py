@@ -69,3 +69,23 @@ def test_huge_value_is_rejected_not_silently_wrong():
 def test_only_decimals_are_accepted(value):
     with pytest.raises(TypeError):
         round_half_up(value, 1)
+
+
+def test_every_accepted_reading_can_be_rounded_at_every_px_precision():
+    """The input model refuses numbers beyond rules.MAX_ABS_READING and knows nothing about
+    PAXAFE's precision. This keeps that safe: rounding any accepted value can't fail."""
+    from app.transform import rules
+
+    places = [
+        rules.TEMPERATURE_PLACES,
+        rules.PROBE_PLACES,
+        rules.HUMIDITY_PLACES,
+        rules.LIGHT_PLACES,
+        rules.ACCELEROMETER_PLACES,
+        rules.CELLULAR_DBM_PLACES,
+        0,  # accuracy, rounded to whole metres
+    ]
+    biggest = rules.MAX_ABS_READING - Decimal("0.0000001")  # many digits, just under the limit
+    for value in (rules.MAX_ABS_READING, -rules.MAX_ABS_READING, biggest, -biggest):
+        for p in places:
+            round_half_up(value, p)  # must not raise
