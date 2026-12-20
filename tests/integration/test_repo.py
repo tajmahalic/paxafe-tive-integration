@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from decimal import Decimal as D
 
 import psycopg
 import pytest
@@ -101,22 +102,51 @@ def test_a_finished_event_is_not_claimed_again(db, final):
     repo.claim(db, event.id)
     db.execute("UPDATE ingest_events SET status = %s WHERE id = %s", (final, event.id))
     assert repo.claim(db, event.id) is None
-    assert repo.mark_failed(db, event.id, {"code": "x"}) is False
+    assert repo.mark_failed(db, event.id, {"code": "x"}, attempt=1) is False
     assert repo.event_status(db, event.id) == final
 
 
 def test_failed_then_redriven(db):
     _, event = account_key_event(db)
     repo.claim(db, event.id)
-    assert repo.mark_failed(db, event.id, {"code": "unexpected", "message": "boom"})
+    assert repo.mark_failed(db, event.id, {"code": "unexpected", "message": "boom"}, attempt=1)
     errors = db.execute("SELECT errors FROM ingest_events WHERE id = %s", (event.id,)).fetchone()
     assert errors == ([{"code": "unexpected", "message": "boom"}],)
     assert repo.claim(db, event.id).attempts == 2  # operator redrive from the DLQ
 
 
+def test_a_stale_worker_cannot_fail_a_newer_attempt(db):
+    """Attempt 1's worker is slow; the message is redelivered and claimed as attempt 2.
+    Attempt 1 then gives up: its mark_failed must not touch attempt 2's run."""
+    _, event = account_key_event(db)
+    first = repo.claim(db, event.id)
+    second = repo.claim(db, event.id)
+    assert (first.attempts, second.attempts) == (1, 2)
+    assert repo.mark_failed(db, event.id, {"code": "stale"}, attempt=first.attempts) is False
+    assert repo.event_status(db, event.id) == "processing"
+    assert repo.mark_failed(db, event.id, {"code": "x"}, attempt=second.attempts) is True
+
+
+def test_every_claim_restarts_the_processing_clock(db):
+    """The sweeper (Phase 4) must time out 'processing' by processing_started_at: a
+    re-claim leaves status_changed_at alone because the status does not change."""
+    _, event = account_key_event(db)
+
+    def clocks():
+        sql = "SELECT processing_started_at, status_changed_at FROM ingest_events WHERE id = %s"
+        return db.execute(sql, (event.id,)).fetchone()
+
+    repo.claim(db, event.id)
+    started_1, changed_1 = clocks()
+    repo.claim(db, event.id)
+    started_2, changed_2 = clocks()
+    assert started_2 > started_1
+    assert changed_2 == changed_1
+
+
 def test_only_a_processing_event_can_fail(db):
     _, event = account_key_event(db)
-    assert repo.mark_failed(db, event.id, {"code": "x"}) is False
+    assert repo.mark_failed(db, event.id, {"code": "x"}, attempt=0) is False
     assert repo.event_status(db, event.id) == "received"
 
 
@@ -249,3 +279,45 @@ def race(url, *actions):
     if errors:
         raise errors[0]
     return results
+
+
+# --- exact JSON round trip (Phase 2 review, finding 1) ------------------------
+
+
+def test_a_payload_round_trips_through_jsonb_exactly(db):
+    """Numbers come back as the same Decimals, with every digit and the scale kept."""
+    from app.transform import loads
+
+    text = (
+        '{"DeviceId": "357937071562104", "Temperature": {"Celsius": 10.078125, '
+        '"Fahrenheit": 50.50}, "Big": 12345678901234567890.123456789, "Count": 5, '
+        '"Neg": -0.000001, "Flag": true, "Nothing": null, "List": [1.10, "x"]}'
+    )
+    payload = loads(text)
+    repo.ensure_account(db, 478, "Account 478")
+    _, key = repo.create_api_key(db, 478, "test")
+    event = repo.insert_event(db, key, payload, SHA)
+    back = repo.claim(db, event.id).payload
+    assert back == payload
+    assert str(back["Temperature"]["Fahrenheit"]) == "50.50"  # scale kept, not 50.5
+    assert str(back["Big"]) == "12345678901234567890.123456789"  # no float digits lost
+    assert type(back["Temperature"]["Celsius"]) is D and type(back["Count"]) is int
+    stored = db.execute(
+        "SELECT payload #>> '{Temperature,Fahrenheit}', payload ->> 'Big' FROM ingest_events"
+    ).fetchone()
+    assert stored == ("50.50", "12345678901234567890.123456789")  # exact inside Postgres too
+
+
+def test_errors_with_decimal_values_are_stored_exactly(db):
+    _, event = account_key_event(db)
+    repo.claim(db, event.id)
+    repo.mark_failed(db, event.id, {"code": "x", "raw": D("100.04")}, attempt=1)
+    errors = db.execute("SELECT errors FROM ingest_events").fetchone()[0]
+    assert errors == [{"code": "x", "raw": D("100.04")}]
+
+
+def test_values_jsonb_cannot_hold_are_refused_before_writing(db):
+    key, _ = account_key_event(db)
+    for bad in (D("NaN"), D("Infinity"), float("nan")):
+        with pytest.raises(ValueError):
+            repo.insert_event(db, key, {"x": bad}, SHA)

@@ -113,6 +113,17 @@ def claim(conn: psycopg.Connection, event_id: UUID) -> ClaimedEvent | None:
     """T3: take the event for processing and count the attempt.
 
     None if the event is unknown or already finished (a redelivered SQS message).
+
+    A claim is NOT exclusive. An event already in `processing` can be claimed again: that
+    is how a redelivered SQS message (worker crashed, visibility timeout expired) gets
+    processed. So two workers can hold the same event at once. Each claim returns its own
+    `attempts` number; pass it back to `mark_failed` (and, in Phase 4, check it in T4) so a
+    stale worker from an earlier attempt cannot change a newer attempt's result. The
+    attempt number is the fencing token.
+
+    Each claim sets `processing_started_at`. `status_changed_at` does not move on a
+    re-claim (the status stays `processing`), so stranded-processing checks must use
+    `processing_started_at`.
     """
     row = conn.execute(
         """UPDATE ingest_events
@@ -124,13 +135,19 @@ def claim(conn: psycopg.Connection, event_id: UUID) -> ClaimedEvent | None:
     return ClaimedEvent(*row) if row else None
 
 
-def mark_failed(conn: psycopg.Connection, event_id: UUID, error: dict[str, Any]) -> bool:
-    """T5: give up after the last allowed receive. The error is appended to `errors`."""
+def mark_failed(
+    conn: psycopg.Connection, event_id: UUID, error: dict[str, Any], *, attempt: int
+) -> bool:
+    """T5: give up after the last allowed receive. The error is appended to `errors`.
+
+    Applies only if `attempt` (from this worker's `claim`) is still the latest attempt.
+    False if the event has moved on or another worker has claimed it since.
+    """
     cur = conn.execute(
         """UPDATE ingest_events
            SET status = 'failed', processed_at = now(), errors = errors || %s
-           WHERE id = %s AND status = ANY(%s)""",
-        (Jsonb([error]), event_id, list(FAIL_FROM)),
+           WHERE id = %s AND status = ANY(%s) AND attempts = %s""",
+        (Jsonb([error]), event_id, list(FAIL_FROM), attempt),
     )
     return cur.rowcount == 1
 

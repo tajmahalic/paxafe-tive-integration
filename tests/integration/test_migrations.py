@@ -65,6 +65,31 @@ def test_an_applied_migration_missing_from_disk_is_refused(db, tmp_path):
         apply_migrations(db, tmp_path)
 
 
+def setup_001_and_003(conn, directory):
+    """Apply 001 and a small 003 to an empty database, from `directory`."""
+    shutil.copy(MIGRATIONS_DIR / "001_init.sql", directory)
+    (directory / "003_extra.sql").write_text("CREATE TABLE extra_three (n int);")
+    assert apply_migrations(conn, directory) == ["001_init.sql", "003_extra.sql"]
+
+
+def test_all_applied_files_are_checked_before_anything_is_applied(empty_db, tmp_path):
+    """An edit to an applied file later in the list must stop a pending earlier one."""
+    setup_001_and_003(empty_db, tmp_path)
+    (tmp_path / "003_extra.sql").write_text("CREATE TABLE extra_three (n bigint);")  # edited
+    (tmp_path / "002_new.sql").write_text("CREATE TABLE new_two (n int);")
+    with pytest.raises(MigrationError, match=r"003_extra\.sql was edited"):
+        apply_migrations(empty_db, tmp_path)
+    assert "new_two" not in tables(empty_db)
+
+
+def test_a_new_file_older_than_an_applied_one_is_refused(empty_db, tmp_path):
+    setup_001_and_003(empty_db, tmp_path)
+    (tmp_path / "002_new.sql").write_text("CREATE TABLE new_two (n int);")
+    with pytest.raises(MigrationError, match="older than applied migration 003"):
+        apply_migrations(empty_db, tmp_path)
+    assert "new_two" not in tables(empty_db)
+
+
 def test_badly_named_files_are_refused(db, tmp_path):
     shutil.copy(MIGRATIONS_DIR / "001_init.sql", tmp_path)
     (tmp_path / "2_oops.sql").write_text("SELECT 1;")
