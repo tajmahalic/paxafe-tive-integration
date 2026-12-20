@@ -20,6 +20,8 @@ stores the raw payload and enqueues its ID on SQS, and a worker transforms and s
 make install   # uv sync --locked; creates .env from .env.example if missing
 make up        # Postgres 16 + ElasticMQ, waits until databases and queues are ready
 make migrate   # create the tables (safe to re-run)
+make key ACCOUNT=478 NAME=me   # prints an API key once
+make api       # the API at http://localhost:8000 (or `make api-up` for Docker)
 make check     # lint + unit + integration tests
 ```
 
@@ -39,6 +41,8 @@ make check     # lint + unit + integration tests
 | `make check` | Lint and all tests; must pass before anything is called done |
 | `make migrate` | Apply `migrations/*.sql` to `DATABASE_URL`; skips applied files, refuses edited ones |
 | `make key ACCOUNT=478 NAME=reviewer` | Create an API key (and the account if new); prints the key once, stores only its SHA-256 |
+| `make api` | Run the API on the host at http://localhost:8000 with reload |
+| `make api-up` | Build and run the API in Docker (migrates on start) at http://localhost:8000 |
 
 ## Local services
 
@@ -93,7 +97,8 @@ Missing or invalid values stop startup with one error listing every problem.
 ```
 app/
   config.py      settings and validation
-  api/           webhook, status, health endpoints        (Phase 3)
+  api/           webhook, status and health endpoints
+  logs.py        JSON log lines with request ids
   transform/     pure Tive -> PAXAFE transformation
   worker/        SQS worker and sweeper                    (Phase 4)
   db/            migrations runner; all SQL (repo.py)
@@ -107,6 +112,25 @@ tests/
   fixtures/supplied/  byte-identical copies of the exercise files, verified by SHA256SUMS
 docker/          Postgres init script, ElasticMQ queue config
 ```
+
+## HTTP API
+
+Every request needs `x-api-key: pxk_…` (from `make key`). The key decides the account.
+
+| Endpoint | Answers |
+|---|---|
+| `POST /api/webhook/tive` | `202 {"ingest_event_id", "status": "queued"\|"received", "status_url"}`; `400` not a JSON object or not storable; `401` key; `413` over 64 KiB; `503` database down |
+| `GET /api/ingestions/{id}` | `200` the event's status, outcomes, errors, warnings, records, conflicts; `404` unknown or another account's; `401` key |
+| `GET /health` | `200` if Postgres answers, else `503`. No key needed |
+
+```bash
+curl -s -X POST localhost:8000/api/webhook/tive -H "x-api-key: $KEY" --data @payload.json
+curl -s localhost:8000/api/ingestions/<id> -H "x-api-key: $KEY"
+```
+
+`received` means the queue was down; the sweeper (Phase 4) enqueues it. Don't resend.
+Errors look like `{"error": {"code", "message"}, "request_id"}`, and every response has
+an `X-Request-ID` header that matches the log lines. Details: ARCHITECTURE §4, ADR-031.
 
 ## Transformation
 

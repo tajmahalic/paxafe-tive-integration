@@ -16,25 +16,29 @@ from typing import Any
 from app.transform.jsonio import loads as exact_loads
 
 
-def exact_dumps(value: Any) -> str:
-    """JSON text for `value`, writing each Decimal as the number it is (never a float)."""
-    return _encode(value)
+def exact_dumps(value: Any, *, sort_keys: bool = False) -> str:
+    """JSON text for `value`, writing each Decimal as the number it is (never a float).
+
+    `sort_keys=True` gives a canonical form (same data, same text), used for hashing.
+    """
+    return _encode(value, sort_keys)
 
 
-def _encode(value: Any) -> str:
+def _encode(value: Any, sort_keys: bool = False) -> str:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"{value} cannot be stored as JSON")
         return str(value)  # e.g. "10.50", "-0", "1E+2": all valid JSON numbers
     if isinstance(value, dict):
         items = []
-        for key, item in value.items():
+        pairs = sorted(value.items()) if sort_keys else value.items()
+        for key, item in pairs:
             if not isinstance(key, str):
                 raise TypeError(f"JSON object keys must be strings, not {type(key).__name__}")
-            items.append(f"{json.dumps(key)}: {_encode(item)}")
+            items.append(f"{json.dumps(key)}: {_encode(item, sort_keys)}")
         return "{" + ", ".join(items) + "}"
     if isinstance(value, list | tuple):
-        return "[" + ", ".join(_encode(item) for item in value) + "]"
+        return "[" + ", ".join(_encode(item, sort_keys) for item in value) + "]"
     # str, int, bool, None and float: the standard encoder is exact for these.
     return json.dumps(value, allow_nan=False)
 

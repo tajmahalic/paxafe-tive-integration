@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     # Must equal the queue's redrive maxReceiveCount; an integration test checks they agree.
     sqs_max_receives: int = Field(default=5, ge=1)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # How long a request waits for a database connection before answering 503.
+    db_timeout_seconds: float = Field(default=5.0, gt=0)
+    # Connect/read timeout for one SQS call. A slow or absent queue must not hold up the
+    # webhook: on failure the event stays `received` and the sweeper enqueues it.
+    sqs_timeout_seconds: float = Field(default=3.0, gt=0)
 
     @field_validator("database_url")
     @classmethod

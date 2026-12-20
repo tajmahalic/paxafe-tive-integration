@@ -16,6 +16,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "jsonschema>=4.23",
     "pytest>=8.3",
     "ruff>=0.6",
@@ -29,6 +30,10 @@ package = false
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+filterwarnings = [
+    # starlette suggests `httpx2` for its TestClient; httpx works and is what fastapi documents.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
 xfail_strict = true
 markers = [
     "integration: needs Postgres and ElasticMQ from `make up` (applied automatically to tests/integration)",

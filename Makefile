@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose
 
-.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key
+.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key api api-up
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -52,3 +52,9 @@ migrate: ## Apply database migrations to DATABASE_URL (safe to re-run)
 key: ## Create an API key: make key ACCOUNT=478 NAME=reviewer (prints it once)
 	@[ -n "$(ACCOUNT)" ] && [ -n "$(NAME)" ] || { echo "usage: make key ACCOUNT=<id> NAME=<label>" >&2; exit 2; }
 	uv run python scripts/create_api_key.py --account "$(ACCOUNT)" --name "$(NAME)"
+
+api: ## Run the API on the host at http://localhost:8000 (needs `make up` and `make migrate`)
+	uv run uvicorn --factory app.api.main:create_app --host 127.0.0.1 --port 8000 --reload --no-access-log
+
+api-up: ## Build and run the API in Docker at http://localhost:8000 (migrates on start)
+	$(COMPOSE) --profile api up -d --build --wait api

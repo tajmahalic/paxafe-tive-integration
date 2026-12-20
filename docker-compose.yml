@@ -1,5 +1,6 @@
 # Local infrastructure: Postgres 16 and ElasticMQ (SQS emulator).
-# The application runs on the host with `uv run`; app containers arrive in Phase 3/4.
+# The API also runs here (`make api-up`), or on the host with `make api`. The worker
+# arrives in Phase 4.
 name: paxafe-tive-integration
 
 services:
@@ -35,6 +36,30 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  api:
+    build: .
+    profiles: ["api"]  # not started by `make up`; use `make api-up`
+    environment:
+      DATABASE_URL: postgresql://paxafe:paxafe@postgres:5432/paxafe
+      SQS_QUEUE_URL: http://elasticmq:9324/000000000000/tive-ingest
+      SQS_DLQ_URL: http://elasticmq:9324/000000000000/tive-ingest-dlq
+      AWS_ENDPOINT_URL: http://elasticmq:9324
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: local  # ElasticMQ accepts any credentials
+      AWS_SECRET_ACCESS_KEY: local
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elasticmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   postgres-data:
