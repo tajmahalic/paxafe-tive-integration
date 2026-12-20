@@ -1,9 +1,11 @@
 """Phase 4 worker verification on Postgres and ElasticMQ."""
 
 from concurrent.futures import ThreadPoolExecutor
-from itertools import permutations
+from itertools import permutations, product
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
+from psycopg import sql
 from psycopg_pool import ConnectionPool
 
 from app.api.status import ingestion_body
@@ -242,22 +244,82 @@ def test_parts_have_independent_winners(db, key, worker_pool):
     assert repo.get_ingestion(db, second, 478)["sensor_outcome"] == "conflict"
 
 
-def test_sweeper_send_failure_leaves_received_for_retry(
+def test_sweeper_send_failure_does_not_block_later_event(
     db, key, worker_pool, sqs, test_queues, monkeypatch
 ):
-    event_id = insert(db, key, SAMPLES[0])
+    first, second = [insert(db, key, SAMPLES[0]) for _ in range(2)]
     db.execute("UPDATE ingest_events SET received_at = now() - interval '3 minutes'")
     url = test_queues["queue"]
+    send = sqs.send_message
+    attempted = []
 
-    def unavailable(**_):
-        raise RuntimeError("queue unavailable")
+    def fail_first_event(**kwargs):
+        event_id = loads(kwargs["MessageBody"])["ingest_event_id"]
+        attempted.append(event_id)
+        if event_id == str(first):
+            raise EndpointConnectionError(endpoint_url=url)
+        return send(**kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(sqs, "send_message", unavailable)
-        with pytest.raises(RuntimeError, match="queue unavailable"):
-            sweep(worker_pool, sqs, url)
-    assert repo.event_status(db, event_id) == "received"
+        patch.setattr(sqs, "send_message", fail_first_event)
+        assert sweep(worker_pool, sqs, url) == 2
+    assert attempted == [str(first), str(second)]
+    assert repo.event_status(db, first) == "received"
+    assert repo.event_status(db, second) == "queued"
+    [message] = receive(sqs, url, visibility=10)
+    assert loads(message["Body"])["ingest_event_id"] == str(second)
+
     assert sweep(worker_pool, sqs, url) == 1
     [message] = receive(sqs, url, visibility=10)
+    assert loads(message["Body"])["ingest_event_id"] == str(first)
     main.handle_message(worker_pool, sqs, url, message, 5)
-    assert repo.event_status(db, event_id) == "processed"
+    assert repo.event_status(db, first) == "processed"
+
+
+@pytest.mark.parametrize("validity", tuple(product(range(4), repeat=3)))
+def test_reconciliation_is_order_independent_with_mixed_parts(db, key, worker_pool, validity):
+    """Exhaust all validity masks and delivery orders for three incoming events."""
+    baseline = None
+    for run, order in enumerate(permutations(range(3))):
+        timestamp = SAMPLES[0]["EntryTimeEpoch"] + run
+        ids = [
+            insert(
+                db,
+                key,
+                {
+                    **SAMPLES[0],
+                    "EntryTimeEpoch": timestamp,
+                    "Temperature": {"Celsius": [10, 15, 10][index]} if mask & 1 else {},
+                    "Location": {**SAMPLES[0]["Location"], "Latitude": [40, 40, 41][index]}
+                    if mask & 2
+                    else {},
+                },
+            )
+            for index, mask in enumerate(validity)
+        ]
+        for index in order:
+            finish(worker_pool, ids[index])
+
+        outcomes = db.execute(
+            """SELECT status, sensor_outcome, location_outcome
+               FROM ingest_events WHERE id = ANY(%s) ORDER BY receive_seq""",
+            (ids,),
+        ).fetchall()
+        reading_query = """
+            SELECT source_ingest_event_id,
+                   to_jsonb(r) - ARRAY['id', 'source_ingest_event_id', 'source_receive_seq',
+                                      'timestamp_ms', 'recorded_at', 'created_at', 'updated_at']
+            FROM {} r WHERE timestamp_ms = %s
+        """
+        readings = []
+        for part, mask in (("sensor", 1), ("location", 2)):
+            row = db.execute(
+                sql.SQL(reading_query).format(sql.Identifier(f"{part}_readings")), (timestamp,)
+            ).fetchone()
+            winner = next((index for index, valid in enumerate(validity) if valid & mask), None)
+            assert (ids.index(row[0]) if row else None) == winner
+            readings.append(row[1] if row else None)
+        snapshot = (outcomes, readings)
+        if baseline is None:
+            baseline = snapshot
+        assert snapshot == baseline

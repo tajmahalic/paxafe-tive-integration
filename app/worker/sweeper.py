@@ -1,12 +1,15 @@
 """Recover durable events whose queue delivery was never confirmed or went stale."""
 
+import logging
 from uuid import UUID
 
+from botocore.exceptions import BotoCoreError, ClientError
 from psycopg.types.json import Jsonb
 
 from app.messaging.sqs import message_body
 
 MAX_PROCESSING_ATTEMPTS = 10
+log = logging.getLogger(__name__)
 
 
 def sweep(pool, sqs, queue_url: str, *, limit: int = 10) -> int:
@@ -42,7 +45,19 @@ def sweep(pool, sqs, queue_url: str, *, limit: int = 10) -> int:
                     ),
                 )
             else:
-                sqs.send_message(QueueUrl=queue_url, MessageBody=message_body(event_id))
+                try:
+                    sqs.send_message(QueueUrl=queue_url, MessageBody=message_body(event_id))
+                except (BotoCoreError, ClientError) as exc:
+                    log.warning(
+                        "sweeper publish failed; will retry in a later pass",
+                        extra={
+                            "fields": {
+                                "ingest_event_id": str(event_id),
+                                "error": type(exc).__name__,
+                            }
+                        },
+                    )
+                    continue
                 conn.execute(
                     """UPDATE ingest_events SET status = 'queued', enqueued_at = now()
                        WHERE id = %s AND status = %s AND attempts = %s""",
