@@ -16,6 +16,7 @@ from tests.integration.safety import (
     TEST_DLQ,
     TEST_QUEUE,
     UnsafeTestTarget,
+    check_connected_database,
     check_queue_url,
     check_sqs_endpoint,
     integration_settings,
@@ -35,9 +36,13 @@ def settings() -> Settings:
 @pytest.fixture(scope="session")
 def test_database_url(settings: Settings) -> str:
     try:
-        psycopg.connect(settings.database_url, connect_timeout=3).close()
+        with psycopg.connect(settings.database_url, connect_timeout=3) as conn:
+            # Belt and braces: check where libpq actually connected, not just the URL.
+            check_connected_database(conn.info.hostaddr, conn.info.dbname)
     except psycopg.OperationalError as exc:
         pytest.fail(f"{HINT}\n{exc}")
+    except UnsafeTestTarget as exc:
+        pytest.exit(f"Refusing to run integration tests: {exc}", returncode=4)
     return settings.database_url
 
 

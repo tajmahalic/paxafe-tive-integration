@@ -59,6 +59,10 @@ Integration tests purge queues and write to the database, so they **never** use 
   and `TEST_SQS_ENDPOINT_URL` (default `http://localhost:9324`).
 - Hosts must be loopback, the database must be `paxafe_test`, and queue URLs are rechecked before
   every purge. Anything else stops the run before a client or connection is created.
+- The database URL is checked as psycopg itself parses it: no query parameters (they can
+  override the host or database), exactly one loopback host, and `PGHOSTADDR` / `PGSERVICE` /
+  `PGSERVICEFILE` must be unset. After connecting, the server address and database name are
+  checked again.
 - AWS credentials are fixed dummy values, so boto3 can't fall back to real credentials in
   the environment or `~/.aws`.
 

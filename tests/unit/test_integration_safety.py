@@ -8,6 +8,7 @@ from app.messaging.sqs import make_sqs_client
 from tests.integration.safety import (
     DUMMY_AWS_KEY,
     UnsafeTestTarget,
+    check_connected_database,
     check_database_url,
     check_queue_url,
     check_sqs_endpoint,
@@ -58,7 +59,7 @@ def test_sqs_client_resolves_to_local_endpoint():
     ],
 )
 def test_local_test_database_accepted(url):
-    assert check_database_url(url) == url
+    assert check_database_url(url, environ={}) == url
 
 
 @pytest.mark.parametrize(
@@ -74,7 +75,65 @@ def test_local_test_database_accepted(url):
 )
 def test_unsafe_database_rejected(url):
     with pytest.raises(UnsafeTestTarget):
-        check_database_url(url)
+        check_database_url(url, environ={})
+
+
+# libpq reads URL query parameters and they override the host/path parts, so a URL that
+# *looks* local can connect somewhere else. Each of these parses (via psycopg) to a
+# non-local or non-test target, or to parameters we refuse to reason about.
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://u:p@localhost:5433/paxafe_test?host=prod.example.com",
+        "postgresql://u:p@localhost:5433/paxafe_test?dbname=paxafe",
+        "postgresql://u:p@localhost:5433/paxafe_test?hostaddr=10.0.0.5",
+        "postgresql://u:p@localhost:5433/paxafe_test?service=prod",
+        "postgresql://u:p@localhost:5433/paxafe_test?sslmode=disable",  # harmless, still refused
+        "postgresql://u:p@localhost:5433/paxafe_test#frag",
+        "postgresql://u@localhost,prod.example.com:5433/paxafe_test",  # host list
+        "postgresql:///paxafe_test",  # no host: libpq would fall back to PGHOST
+        "postgresql://u@%2Ftmp/paxafe_test",  # unix socket path, not a loopback host
+        "postgresql://u:p@localhost:5433,5434/paxafe_test",  # port list
+    ],
+)
+def test_effective_connection_parameters_must_be_local(url):
+    with pytest.raises(UnsafeTestTarget):
+        check_database_url(url, environ={})
+
+
+def test_override_rejected_even_though_url_host_and_path_look_local():
+    from psycopg.conninfo import conninfo_to_dict
+
+    url = "postgresql://u:p@localhost:5433/paxafe_test?host=prod.example.com&dbname=prod"
+    # Show the bypass is real: libpq would connect to prod, not localhost/paxafe_test.
+    assert conninfo_to_dict(url)["host"] == "prod.example.com"
+    assert conninfo_to_dict(url)["dbname"] == "prod"
+    with pytest.raises(UnsafeTestTarget):
+        check_database_url(url, environ={})
+
+
+@pytest.mark.parametrize("name", ["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"])
+def test_redirecting_libpq_environment_rejected(name):
+    url = "postgresql://u:p@localhost:5433/paxafe_test"
+    assert check_database_url(url, environ={}) == url
+    with pytest.raises(UnsafeTestTarget):
+        check_database_url(url, environ={name: "10.0.0.5"})
+    with pytest.raises(UnsafeTestTarget):
+        integration_settings(environ={name: "10.0.0.5"})
+
+
+@pytest.mark.parametrize(
+    ("address", "dbname"),
+    [("10.0.0.5", "paxafe_test"), ("", "paxafe_test"), ("127.0.0.1", "paxafe")],
+)
+def test_connected_database_must_be_local_test_db(address, dbname):
+    with pytest.raises(UnsafeTestTarget):
+        check_connected_database(address, dbname)
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1"])
+def test_connected_local_test_db_accepted(address):
+    check_connected_database(address, "paxafe_test")
 
 
 @pytest.mark.parametrize(
