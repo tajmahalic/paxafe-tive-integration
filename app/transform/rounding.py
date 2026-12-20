@@ -33,3 +33,17 @@ def round_half_up(value: Decimal, places: int) -> Decimal:
 def round_to_int(value: Decimal) -> int:
     """Round half away from zero to a whole number."""
     return int(round_half_up(value, 0))
+
+
+def can_round(value: Decimal, places: int) -> bool:
+    """Whether round_half_up(value, places) would succeed. The input model checks this so
+    that rounding later, when the PAXAFE record is built, cannot fail."""
+    try:
+        round_half_up(value, places)
+    except NumberTooLarge:
+        return False
+    return True
+
+
+def round_or_none(value: Decimal | None, places: int) -> Decimal | None:
+    return None if value is None else round_half_up(value, places)
