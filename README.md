@@ -4,8 +4,9 @@ Receives Tive IoT tracker webhooks, validates and transforms them into PAXAFE se
 location records, and stores them in PostgreSQL. Processing is asynchronous: the webhook
 stores the raw payload and enqueues its ID on SQS, and a worker transforms and stores it.
 
-> **Status: Phase 0 (foundation).** Tooling, local services and smoke tests are in
-> place. The transformer, schema, webhook and worker are not implemented yet.
+> **Status: Phase 1 (transformer).** Tooling, local services and the Tive -> PAXAFE
+> transformer with its tests are in place. The schema, webhook and worker are not
+> implemented yet.
 
 ## Requirements
 
@@ -91,7 +92,7 @@ Missing or invalid values stop startup with one error listing every problem.
 app/
   config.py      settings and validation
   api/           webhook, status, health endpoints        (Phase 3)
-  transform/     pure Tive -> PAXAFE transformation        (Phase 1)
+  transform/     pure Tive -> PAXAFE transformation
   worker/        SQS worker and sweeper                    (Phase 4)
   db/            connection pool and all SQL               (Phase 2)
   messaging/     SQS client ("messaging" avoids shadowing stdlib `queue`)
@@ -103,6 +104,25 @@ tests/
   fixtures/supplied/  byte-identical copies of the exercise files, verified by SHA256SUMS
 docker/          Postgres init script, ElasticMQ queue config
 ```
+
+## Transformation
+
+`app/transform` is a pure function from a Tive payload to a structured result. It has no
+database, queue, HTTP or clock access, and a test enforces that.
+
+```python
+from app.transform import loads, transform
+
+result = transform(loads(body))  # loads keeps decimals exact; refuses NaN and duplicate keys
+result.identity_errors           # shared failure: neither part was built
+result.sensor, result.sensor_errors       # px sensor record (+ probe), or why not
+result.location, result.location_errors   # px location record (+ shipment IDs), or why not
+result.warnings                  # values coerced, converted or set to null
+```
+
+Each record validates against the supplied px schema. Rounding is half away from zero on
+exact decimals. Mapping tables are at the top of `sensor.py` and `location.py`, and every
+threshold or assumption is in `rules.py`.
 
 ## Test fixtures
 
