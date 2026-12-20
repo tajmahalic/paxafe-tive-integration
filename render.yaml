@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: paxafe-tive-api
+    runtime: docker
+    region: virginia
+    plan: starter
+    branch: main
+    autoDeployTrigger: checksPass
+    healthCheckPath: /health
+    preDeployCommand: python scripts/migrate.py
+    dockerCommand: uvicorn --factory app.api.main:create_app --host 0.0.0.0 --port 10000 --no-access-log
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: paxafe-tive-postgres
+          property: connectionString
+      - key: AWS_REGION
+        value: us-east-1
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: SQS_QUEUE_URL
+        sync: false
+      - key: SQS_DLQ_URL
+        sync: false
+  - type: worker
+    name: paxafe-tive-worker
+    runtime: docker
+    region: virginia
+    plan: starter
+    branch: main
+    autoDeployTrigger: checksPass
+    preDeployCommand: python scripts/migrate.py
+    dockerCommand: python -m app.worker.main
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: paxafe-tive-postgres
+          property: connectionString
+      - key: AWS_REGION
+        value: us-east-1
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: SQS_QUEUE_URL
+        sync: false
+      - key: SQS_DLQ_URL
+        sync: false
+
+databases:
+  - name: paxafe-tive-postgres
+    region: virginia
+    plan: free
+    postgresMajorVersion: "16"
+    ipAllowList: []

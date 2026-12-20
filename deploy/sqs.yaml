@@ -1,0 +1,48 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: PAXAFE Tive ingestion queues and restricted Render runtime identity
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: paxafe-tive-ingest-dlq
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:paxafe-tive-ingest
+  IngestionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: paxafe-tive-ingest
+      SqsManagedSseEnabled: true
+      ReceiveMessageWaitTimeSeconds: 20
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 5
+  RenderRuntime:
+    Type: AWS::IAM::User
+    Properties:
+      Policies:
+        - PolicyName: PaxafeIngestionQueue
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt IngestionQueue.Arn
+              - Effect: Allow
+                Action: sqs:GetQueueAttributes
+                Resource: !GetAtt DeadLetterQueue.Arn
+Outputs:
+  QueueUrl:
+    Value: !Ref IngestionQueue
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
+  RuntimeUser:
+    Value: !Ref RenderRuntime

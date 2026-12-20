@@ -12,7 +12,10 @@ COPY app ./app
 COPY migrations ./migrations
 COPY scripts ./scripts
 
-RUN useradd --system --uid 10001 api
+# Render SSH (used to issue API keys inside the private network) needs the running
+# user to have a shell and a ~/.ssh directory; it adds the authorized keys itself.
+RUN useradd --system --uid 10001 --create-home --shell /bin/bash api \
+    && install -d -m 0700 -o api -g api /home/api/.ssh
 USER api
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000
