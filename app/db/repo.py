@@ -163,23 +163,25 @@ def event_status(conn: psycopg.Connection, event_id: UUID) -> str | None:
 def get_ingestion(conn: psycopg.Connection, event_id: UUID, account_id: int) -> dict | None:
     """One event as the status endpoint needs it, or None if it does not exist IN THIS
     ACCOUNT. Another account's event and an unknown id look the same to the caller."""
+    # A single statement gives both reads the same MVCC snapshot.
     cur = conn.execute(
-        """SELECT id, status, received_at, status_changed_at, attempts, sensor_outcome,
-                  location_outcome, errors, warnings, sensor_data, location_data
-           FROM ingest_events WHERE id = %s AND account_id = %s""",
+        """SELECT e.id, e.status, e.received_at, e.status_changed_at, e.attempts,
+                  e.sensor_outcome, e.location_outcome, e.errors, e.warnings,
+                  e.sensor_data, e.location_data, e.probe_temperature, e.shipment_id,
+                  e.public_shipment_id,
+                  COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                      'part', c.part, 'kept_ingest_event_id', c.kept_ingest_event_id,
+                      'losing_ingest_event_id', c.losing_ingest_event_id,
+                      'differences', c.differences,
+                      'detected_at', to_char(c.detected_at AT TIME ZONE 'UTC',
+                                            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                    ) ORDER BY c.id)
+                    FROM reading_conflicts c WHERE c.account_id = e.account_id
+                      AND e.id IN (c.kept_ingest_event_id, c.losing_ingest_event_id)
+                  ), '[]'::jsonb) AS conflicts
+           FROM ingest_events e WHERE e.id = %s AND e.account_id = %s""",
         (event_id, account_id),
     )
     row = cur.fetchone()
-    if row is None:
-        return None
-    event = dict(zip([c.name for c in cur.description], row, strict=True))
-    cur = conn.execute(
-        """SELECT part, kept_ingest_event_id, losing_ingest_event_id, differences, detected_at
-           FROM reading_conflicts
-           WHERE account_id = %s AND %s IN (kept_ingest_event_id, losing_ingest_event_id)
-           ORDER BY id""",
-        (account_id, event_id),
-    )
-    names = [c.name for c in cur.description]
-    event["conflicts"] = [dict(zip(names, r, strict=True)) for r in cur.fetchall()]
-    return event
+    return dict(zip([c.name for c in cur.description], row, strict=True)) if row else None

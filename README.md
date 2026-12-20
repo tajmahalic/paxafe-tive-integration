@@ -4,9 +4,8 @@ Receives Tive IoT tracker webhooks, validates and transforms them into PAXAFE se
 location records, and stores them in PostgreSQL. Processing is asynchronous: the webhook
 stores the raw payload and enqueues its ID on SQS, and a worker transforms and stores it.
 
-> **Status: Phase 1 (transformer).** Tooling, local services and the Tive -> PAXAFE
-> transformer with its tests are in place. The schema, webhook and worker are not
-> implemented yet.
+> **Status: Phase 4.** The transformer, database, webhook, worker and sweeper
+> run locally with PostgreSQL and ElasticMQ.
 
 ## Requirements
 
@@ -168,3 +167,13 @@ of `sensor.py` and `location.py`, and every threshold or assumption is in `rules
 `tests/fixtures/supplied/` holds unmodified copies of the exercise's sample payloads
 and JSON schemas. `SHA256SUMS` records their hashes, and a unit test fails if any copy
 changes. Never edit these files: write new test payloads in the tests themselves.
+
+
+## Run the worker locally
+
+After `make up` and `make migrate`, run `make worker` in a separate terminal from
+`make api`. The worker long-polls SQS and runs the sweeper once a minute. Stop it
+with Ctrl-C. A webhook response of `received` still carries a pollable ID. The
+sweeper attempts to enqueue unconfirmed events after two minutes and recover
+stranded queued or processing events after 15 minutes. Failed deliveries stay
+unacknowledged so the queue's redrive policy can move them to its DLQ.

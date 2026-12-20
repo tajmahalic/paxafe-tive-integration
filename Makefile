@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose
 
-.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key api api-up
+.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key api api-up worker
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -58,3 +58,6 @@ api: ## Run the API on the host at http://localhost:8000 (needs `make up` and `m
 
 api-up: ## Build and run the API in Docker at http://localhost:8000 (migrates on start)
 	$(COMPOSE) --profile api up -d --build --wait api
+
+worker: ## Run the worker and sweeper (needs `make up` and `make migrate`)
+	uv run python -m app.worker.main
