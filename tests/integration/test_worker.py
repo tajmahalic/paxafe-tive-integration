@@ -10,7 +10,7 @@ from psycopg_pool import ConnectionPool
 
 from app.api.status import ingestion_body
 from app.db import processing, repo
-from app.messaging.sqs import message_body
+from app.messaging.sqs import make_sqs_client, message_body
 from app.transform import loads, transform
 from app.worker import main
 from app.worker.sweeper import sweep
@@ -323,3 +323,15 @@ def test_reconciliation_is_order_independent_with_mixed_parts(db, key, worker_po
         if baseline is None:
             baseline = snapshot
         assert snapshot == baseline
+
+
+def test_read_timeout_covers_long_poll_without_extending_sweeper_sends(settings):
+    settings = settings.model_copy(update={"sqs_timeout_seconds": 3})
+    with_consumer_wait = make_sqs_client(settings, receive_wait_seconds=main.RECEIVE_WAIT_SECONDS)
+    sweeper = make_sqs_client(settings)
+    try:
+        assert with_consumer_wait.meta.config.read_timeout == main.RECEIVE_WAIT_SECONDS + 5
+        assert sweeper.meta.config.read_timeout == 3
+    finally:
+        with_consumer_wait.close()
+        sweeper.close()

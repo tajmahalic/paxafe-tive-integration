@@ -16,6 +16,7 @@ from app.transform import loads, transform
 from app.worker.sweeper import sweep
 
 log = logging.getLogger(__name__)
+RECEIVE_WAIT_SECONDS = 20
 
 
 def handle_message(pool, sqs, queue_url, message, max_receives):
@@ -58,7 +59,7 @@ def main():
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    sqs = make_sqs_client(settings, total_attempts=1, long_poll=True)
+    sqs = make_sqs_client(settings, total_attempts=1, receive_wait_seconds=RECEIVE_WAIT_SECONDS)
     sweep_client = make_sqs_client(settings, total_attempts=1)
     queue_url = settings.sqs_queue_url
     with ConnectionPool(
@@ -85,7 +86,7 @@ def main():
                     response = sqs.receive_message(
                         QueueUrl=queue_url,
                         MaxNumberOfMessages=1,
-                        WaitTimeSeconds=20,
+                        WaitTimeSeconds=RECEIVE_WAIT_SECONDS,
                         MessageSystemAttributeNames=["ApproximateReceiveCount"],
                     )
                 except (BotoCoreError, ClientError):
