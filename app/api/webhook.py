@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from contextlib import nullcontext
 from time import monotonic
 from typing import Any
 
@@ -31,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import authenticate
 from app.api.responses import ApiError, json_response
+from app.api.timing import StageTimer, timed_connection, timer_for
 from app.db import repo
 from app.db.jsonb import exact_dumps
 from app.messaging.sqs import message_body
@@ -54,18 +56,28 @@ _UNSTORABLE_TEXT = re.compile("[\x00\ud800-\udfff]")
 @router.post(WEBHOOK_PATH, status_code=202)
 async def receive_tive_webhook(request: Request) -> Response:
     started = monotonic()
-    key = await run_in_threadpool(authenticate, request)
-    body = await _read_body(request, request.app.state.settings.max_body_bytes)
-    payload = _parse_object(body)
-    _check_storable(payload)
-    digest = hashlib.sha256(exact_dumps(payload, sort_keys=True).encode()).digest()
+    timer = request.state.timings = StageTimer()
+    key = await run_in_threadpool(timer.in_thread("auth", authenticate, request))
+    with timer.stage("read_body"):
+        body = await _read_body(request, request.app.state.settings.max_body_bytes)
+    with timer.stage("parse_check_hash"):
+        payload = _parse_object(body)
+        _check_storable(payload)
+        digest = hashlib.sha256(exact_dumps(payload, sort_keys=True).encode()).digest()
 
-    event = await run_in_threadpool(_save, request, key, payload, digest)  # T1, committed
+    # T1, committed
+    event = await run_in_threadpool(timer.in_thread("t1", _save, request, key, payload, digest))
     sent = await _enqueue_within_budget(request, event, started)
     status = "queued" if sent else "received"
     log.info(
         "webhook accepted",
-        extra={"fields": {"ingest_event_id": str(event.id), "status": status}},
+        extra={
+            "fields": {
+                "ingest_event_id": str(event.id),
+                "status": status,
+                "timings_ms": timer.snapshot(),
+            }
+        },
     )
     body_out = {
         "ingest_event_id": str(event.id),
@@ -137,7 +149,7 @@ def _check_text(text: str) -> None:
 def _save(request: Request, key: repo.ApiKey, payload: dict, digest: bytes) -> repo.NewEvent:
     """T1. The `with` block commits on success and rolls back on error."""
     try:
-        with request.app.state.pool.connection() as conn:
+        with timed_connection(request, "t1") as conn:
             return repo.insert_event(conn, key, payload, digest)
     except psycopg.errors.NumericValueOutOfRange:
         raise ApiError(
@@ -151,10 +163,12 @@ async def _enqueue_within_budget(request: Request, event: repo.NewEvent, started
         # Socket timeouts apply to individual I/O operations. Bound the request's
         # wait independently, including thread acquisition and SDK overhead.
         with anyio.move_on_after(remaining):
-            sent = await anyio.to_thread.run_sync(_publish, request, event, abandon_on_cancel=True)
+            sent = await anyio.to_thread.run_sync(
+                _threaded(request, "sqs", _publish, event), abandon_on_cancel=True
+            )
             if sent:
                 await anyio.to_thread.run_sync(
-                    _confirm_queued, request, event, abandon_on_cancel=True
+                    _threaded(request, "t2", _confirm_queued, event), abandon_on_cancel=True
                 )
             return sent
     # boto3 may finish after we stop waiting. SQS delivery can be duplicated,
@@ -166,13 +180,24 @@ async def _enqueue_within_budget(request: Request, event: repo.NewEvent, started
     return False
 
 
+def _threaded(request: Request, name: str, fn, event: repo.NewEvent):
+    """`fn(request, event)` for a worker thread, timing its wait for a thread if the
+    request carries a timer."""
+    timer = timer_for(request)
+    if timer is None:
+        return lambda: fn(request, event)
+    return timer.in_thread(name, fn, request, event)
+
+
 def _publish(request: Request, event: repo.NewEvent) -> bool:
     """Send the id to SQS. False (logged) if the queue is unreachable or refuses it."""
     state = request.app.state
+    timer = timer_for(request)
     try:
-        state.sqs.send_message(
-            QueueUrl=state.settings.sqs_queue_url, MessageBody=message_body(event.id)
-        )
+        with timer.stage("sqs_publish") if timer else nullcontext():
+            state.sqs.send_message(
+                QueueUrl=state.settings.sqs_queue_url, MessageBody=message_body(event.id)
+            )
     except (BotoCoreError, ClientError) as exc:
         log.warning(
             "enqueue failed; the event stays received for the sweeper",
@@ -186,7 +211,7 @@ def _confirm_queued(request: Request, event: repo.NewEvent) -> None:
     """T2. Changes nothing if a worker has already claimed the event, and a database
     error here is only logged: the message is on the queue, so the worker will find it."""
     try:
-        with request.app.state.pool.connection() as conn:
+        with timed_connection(request, "t2") as conn:
             moved = repo.mark_queued(conn, event.id)
     except (psycopg.Error, OSError) as exc:
         log.warning(

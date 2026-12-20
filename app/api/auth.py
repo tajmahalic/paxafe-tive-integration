@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import Request
 
 from app.api.responses import ApiError
+from app.api.timing import timed_connection
 from app.db import repo
 
 API_KEY_HEADER = "x-api-key"
@@ -18,7 +19,7 @@ def authenticate(request: Request) -> repo.ApiKey:
     key = request.headers.get(API_KEY_HEADER)
     if not key:
         raise ApiError(401, "missing_api_key", f"send an API key in the {API_KEY_HEADER} header")
-    with request.app.state.pool.connection() as conn:
+    with timed_connection(request, "auth") as conn:
         found = repo.find_active_key(conn, key)
     if found is None:
         raise ApiError(401, "invalid_api_key", "the API key is unknown or revoked")
