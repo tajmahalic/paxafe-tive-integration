@@ -4,8 +4,56 @@ Receives Tive IoT tracker webhooks, validates and transforms them into PAXAFE se
 location records, and stores them in PostgreSQL. Processing is asynchronous: the webhook
 stores the raw payload and enqueues its ID on SQS, and a worker transforms and stores it.
 
-> **Status: Phase 5.** The full pipeline runs locally with PostgreSQL and ElasticMQ,
-> and the test suite exercises the HTTP server and worker as separate processes.
+## Live deployment
+
+- **API:** https://paxafe-tive-api.onrender.com. `GET /health` needs no key. A test key
+  is supplied with the submission.
+- **Mock sender:** https://paxafe-mock-sender.vercel.app
+  (repo: [paxafe-mock-sender](https://github.com/tajmahalic/paxafe-mock-sender)).
+- Hosting: a Render web service and background worker, private Render Postgres 16, and
+  AWS SQS with a DLQ (`render.yaml`, `deploy/sqs.yaml`). What was verified on the hosted
+  stack is in [TEST_MATRIX "Hosted verification"](docs/TEST_MATRIX.md#hosted-verification-phase-7-2026-12-20).
+
+To send all 13 samples to the hosted API and wait for each one to settle:
+
+```bash
+make install
+uv run python scripts/send_samples.py --base-url https://paxafe-tive-api.onrender.com --poll-timeout 90
+```
+
+The script asks for the 478 and 999 keys without echoing them, or reads them from
+`PAXAFE_API_KEY_478` and `PAXAFE_API_KEY_999`. The hosted database already holds earlier
+runs, so re-sent samples settle as `duplicate` or `conflict` instead of `processed`.
+
+## Documentation
+
+| Doc | What it covers |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, data flow, state machine, transactions, recovery, deployment |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisions and every assumption, with the reasoning (ADR-001 to ADR-031) |
+| [docs/TEST_MATRIX.md](docs/TEST_MATRIX.md) | Expected behaviour per sample and edge case, and the hosted verification |
+
+## Key assumptions
+
+Each one is explained in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+- The API key decides the account. A payload `AccountId` that differs is `rejected`, and
+  a missing one falls back to the key's account (ADR-018).
+- For a device and timestamp, the earliest-received reading wins. Later readings with
+  different values are recorded as conflicts, never overwrites. Identical repeats are
+  duplicates (ADR-008, ADR-009).
+- Tive may retry. The payload is stored before the `202`, and processing is idempotent
+  (ADR-001, ADR-007).
+- Clean numeric strings such as `"10.5"` are converted with a warning (ADR-013).
+- Rounding is half away from zero, on exact decimals (ADR-014).
+- Probe values `327.67` and `-32768` are fault codes, so the probe temperature is stored
+  as null with a warning (ADR-015).
+- Location accuracy: up to 50 m is High, up to 500 m is Medium, above that is Low
+  (ADR-016).
+- `FormattedAddress` is parsed as a US-style comma address, best effort (ADR-017).
+- When `EntryTimeUtc` disagrees with `EntryTimeEpoch`, the epoch wins, with a warning
+  (ADR-012).
+- The body is parsed whatever its `Content-Type` (ADR-031).
 
 ## Requirements
 
@@ -99,7 +147,7 @@ app/
   api/           webhook, status and health endpoints
   logs.py        JSON log lines with request ids
   transform/     pure Tive -> PAXAFE transformation
-  worker/        SQS worker and sweeper                    (Phase 4)
+  worker/        SQS worker and sweeper
   db/            migrations runner; all SQL (repo.py)
   api_keys.py    API key format and hashing
   messaging/     SQS client ("messaging" avoids shadowing stdlib `queue`)
@@ -110,6 +158,8 @@ tests/
   integration/   real Postgres + ElasticMQ
   fixtures/supplied/  byte-identical copies of the exercise files, verified by SHA256SUMS
 docker/          Postgres init script, ElasticMQ queue config
+deploy/          SQS queue, DLQ and IAM (CloudFormation); render.yaml is the Render Blueprint
+docs/            architecture, decisions, test matrix
 ```
 
 ## HTTP API
@@ -130,10 +180,10 @@ curl -s localhost:8000/api/ingestions/<id> -H "x-api-key: $KEY"
 `received` means the payload is committed and enqueue was not confirmed within the
 webhook's budget. The webhook uses one SQS attempt and waits up to 2 seconds after
 the commit, stopping by 8 seconds from handler entry. A send may still complete
-after the response. The Phase 4 sweeper retries unconfirmed events, and the worker
+after the response. The sweeper retries unconfirmed events, and the worker
 handles repeat delivery by ingestion ID. Use the status URL to poll; don't resend.
 Errors look like `{"error": {"code", "message"}, "request_id"}`, and every response has
-an `X-Request-ID` header that matches the log lines. Details: ARCHITECTURE §4, ADR-031.
+an `X-Request-ID` header that matches the log lines. Details: [ARCHITECTURE §4](docs/ARCHITECTURE.md), ADR-031.
 
 ## Transformation
 
