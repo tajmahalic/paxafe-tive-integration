@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from app.transform.location import build_location
 from app.transform.payload import ReadContext, TivePayload, issues_from
 from app.transform.result import Identity, Issue, TransformResult
-from app.transform.sensor import build_sensor
+from app.transform.sensor import build_sensor, probe_temperature
 
 
 def transform(payload: Any) -> TransformResult:
@@ -50,10 +50,14 @@ def transform(payload: Any) -> TransformResult:
     )
     sensor_errors = ctx.errors["sensor"]
     location_errors = ctx.errors["location"]
+    sensor_ok, location_ok = not sensor_errors, not location_errors
     return TransformResult(
         identity=identity,
-        sensor=None if sensor_errors else build_sensor(tive, identity),
-        location=None if location_errors else build_location(tive, identity),
+        sensor=build_sensor(tive, identity) if sensor_ok else None,
+        location=build_location(tive, identity) if location_ok else None,
+        probe_temperature=probe_temperature(tive) if sensor_ok else None,
+        shipment_id=tive.ShipmentId if location_ok else None,
+        public_shipment_id=tive.PublicShipmentId if location_ok else None,
         sensor_errors=tuple(sensor_errors),
         location_errors=tuple(location_errors),
         warnings=tuple(ctx.identity_warnings + ctx.warnings),

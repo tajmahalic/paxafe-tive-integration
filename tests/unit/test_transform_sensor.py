@@ -50,9 +50,9 @@ def test_bad_temperature_invalidates_only_the_sensor(changes, error):
 
 def test_null_celsius_is_a_valid_null_reading():
     result = run(Temperature__Celsius=None)
-    assert result.sensor.record.model_dump()["temperature"] is None
+    assert result.sensor.model_dump()["temperature"] is None
     assert result.sensor_errors == () and result.warnings == ()
-    assert schema_errors(result.sensor.record.model_dump(), "px-sensor-schema.json") == []
+    assert schema_errors(result.sensor.model_dump(), "px-sensor-schema.json") == []
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,7 @@ def test_null_celsius_is_a_valid_null_reading():
 )
 def test_temperature_values(raw, expected, warned):
     result = run(Temperature__Celsius=raw)
-    assert canon(result.sensor.record.model_dump()["temperature"]) == canon(D(expected))
+    assert canon(result.sensor.model_dump()["temperature"]) == canon(D(expected))
     assert codes(result.warnings) == (
         [("numeric_string_coerced", "Temperature.Celsius")] if warned else []
     )
@@ -108,23 +108,23 @@ def test_fahrenheit_is_ignored_even_when_malformed():
 def test_optional_sensor_fields(changes, field, expected, warning):
     result = run(**changes)
     assert result.sensor_errors == ()
-    value = result.sensor.record.model_dump()[field]
+    value = result.sensor.model_dump()[field]
     assert canon(value) == canon(None if expected is None else D(expected))
     assert [code for code, _ in codes(result.warnings)] == ([warning] if warning else [])
     if warning:
         assert "set to null" in result.warnings[0].message
-    assert schema_errors(result.sensor.record.model_dump(), "px-sensor-schema.json") == []
+    assert schema_errors(result.sensor.model_dump(), "px-sensor-schema.json") == []
 
 
 def test_zero_light_is_zero_not_null():
-    assert run(Light__Lux=0).sensor.record.model_dump()["light_level"] == D("0.0")
-    assert run(Light__Lux=None).sensor.record.model_dump()["light_level"] is None
+    assert run(Light__Lux=0).sensor.model_dump()["light_level"] == D("0.0")
+    assert run(Light__Lux=None).sensor.model_dump()["light_level"] is None
 
 
 def test_accelerometer_mapping_and_rounding():
     accel = run(
         Accelerometer={"G": D("0.9995"), "X": D("-0.0005"), "Y": 0, "Z": D("1.001")}
-    ).sensor.record.model_dump()["accelerometer"]
+    ).sensor.model_dump()["accelerometer"]
     assert canon(accel) == canon(
         {"x": D("-0.001"), "y": D("0.000"), "z": D("1.001"), "magnitude": D("1.000")}
     )
@@ -132,7 +132,7 @@ def test_accelerometer_mapping_and_rounding():
 
 def test_accelerometer_missing_axes_and_bad_values():
     result = run(Accelerometer={"X": "fast", "Y": None, "G": D("1.5")})
-    assert canon(result.sensor.record.model_dump()["accelerometer"]) == canon(
+    assert canon(result.sensor.model_dump()["accelerometer"]) == canon(
         {"x": None, "y": None, "z": None, "magnitude": D("1.500")}
     )
     assert codes(result.warnings) == [("invalid_number", "Accelerometer.X")]
@@ -140,19 +140,17 @@ def test_accelerometer_missing_axes_and_bad_values():
 
 @pytest.mark.parametrize("value", [None, DELETE])
 def test_absent_accelerometer_is_null(value):
-    assert run(Accelerometer=value).sensor.record.model_dump()["accelerometer"] is None
+    assert run(Accelerometer=value).sensor.model_dump()["accelerometer"] is None
 
 
 def test_non_object_accelerometer_is_null_with_warning():
     result = run(Accelerometer=[1, 2, 3])
-    assert result.sensor.record.model_dump()["accelerometer"] is None
+    assert result.sensor.model_dump()["accelerometer"] is None
     assert codes(result.warnings) == [("invalid_type", "Accelerometer")]
 
 
 def test_tilt_and_box_open_are_always_null():
-    record = run(
-        tilt={"x": 1}, box_open=True
-    ).sensor.record.model_dump()  # unknown keys are ignored
+    record = run(tilt={"x": 1}, box_open=True).sensor.model_dump()  # unknown keys are ignored
     assert record["tilt"] is None and record["box_open"] is None
 
 
@@ -177,20 +175,20 @@ def test_tilt_and_box_open_are_always_null():
 )
 def test_probe_temperature(raw, expected, warning):
     result = run(ProbeTemperature__Celsius=raw)
-    assert canon(result.sensor.probe_temperature) == canon(expected and D(expected))
+    assert canon(result.probe_temperature) == canon(expected and D(expected))
     got = [code for code, _ in codes(result.warnings) if code != "numeric_string_coerced"]
     assert got == ([warning] if warning else [])
-    assert result.sensor.record.model_dump()["temperature"] == D("10.08")  # main reading unaffected
+    assert result.sensor.model_dump()["temperature"] == D("10.08")  # main reading unaffected
 
 
 @pytest.mark.parametrize("value", [None, DELETE, {}])
 def test_absent_probe_is_null_without_warning(value):
     result = run(ProbeTemperature=value)
-    assert result.sensor.probe_temperature is None and result.warnings == ()
+    assert result.probe_temperature is None and result.warnings == ()
 
 
 def test_probe_is_not_part_of_the_px_record():
-    record = run().sensor.record.model_dump()
+    record = run().sensor.model_dump()
     assert "probe_temperature" not in record
     assert set(record) == {
         "device_id",
@@ -205,3 +203,10 @@ def test_probe_is_not_part_of_the_px_record():
         "tilt",
         "box_open",
     }
+
+
+def test_probe_is_none_when_the_sensor_record_is_invalid():
+    """The probe column belongs with the sensor record: no record, no probe value."""
+    result = run(Temperature={"Fahrenheit": 50})  # Celsius key missing
+    assert result.sensor is None and result.probe_temperature is None
+    assert run().probe_temperature is not None  # sample #1 does have one

@@ -9,7 +9,7 @@ Usage: `transform(loads(raw_body))`. Parse with `loads` so decimals stay exact.
 from app.transform.jsonio import PayloadDecodeError, loads
 from app.transform.models import Accelerometer, Address, LocationRecord, SensorRecord
 from app.transform.payload import ReadContext, TivePayload
-from app.transform.result import Identity, Issue, LocationPart, SensorPart, TransformResult
+from app.transform.result import Identity, Issue, TransformResult
 from app.transform.tive import transform
 
 __all__ = [
@@ -17,11 +17,9 @@ __all__ = [
     "Address",
     "Identity",
     "Issue",
-    "LocationPart",
     "LocationRecord",
     "PayloadDecodeError",
     "ReadContext",
-    "SensorPart",
     "SensorRecord",
     "TivePayload",
     "TransformResult",

@@ -106,7 +106,7 @@ def test_the_comparison_notices_a_difference():
 
 
 def _location(**changes: Any) -> dict[str, Any]:
-    record = transform(sample(1)).location.record.model_dump()
+    record = transform(sample(1)).location.model_dump()
     record.update(changes)
     return record
 
@@ -159,13 +159,13 @@ def test_model_dump_json_validates_against_the_px_schemas(number):
     result = transform(sample(number))
     for part, schema in ((result.sensor, SENSOR_SCHEMA), (result.location, LOCATION_SCHEMA)):
         if part is not None:
-            as_json = json.loads(part.record.model_dump_json())
+            as_json = json.loads(part.model_dump_json())
             assert schema_errors(as_json, schema) == []
 
 
 def test_model_dump_json_writes_numbers_not_strings():
-    sensor = json.loads(transform(sample(1)).sensor.record.model_dump_json())
+    sensor = json.loads(transform(sample(1)).sensor.model_dump_json())
     assert sensor["temperature"] == 10.08
     assert sensor["accelerometer"]["magnitude"] == 0.99  # Decimal 0.990 as a JSON number
-    location = json.loads(transform(sample(1)).location.record.model_dump_json())
+    location = json.loads(transform(sample(1)).location.model_dump_json())
     assert location["latitude"] == 40.810562 and location["cellular_dbm"] == -100.0

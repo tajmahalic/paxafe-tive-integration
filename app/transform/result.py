@@ -3,7 +3,7 @@
 Four kinds of finding, kept apart on purpose (ADR-010, ADR-026):
 
 - identity_errors: a shared field is unusable, so neither part is built;
-- sensor_errors / location_errors: that part is invalid, the other may still be valid;
+- sensor_errors / location_errors: that record is invalid, the other may still be valid;
 - warnings: a value was normalized (coerced, converted, nulled) and the part kept.
 """
 
@@ -33,23 +33,15 @@ class Identity:
 
 
 @dataclass(frozen=True)
-class SensorPart:
-    record: SensorRecord  # the PAXAFE sensor record (models.py)
-    probe_temperature: Decimal | None  # our own column, not part of the px payload
-
-
-@dataclass(frozen=True)
-class LocationPart:
-    record: LocationRecord  # the PAXAFE location record (models.py)
-    shipment_id: str | None  # our own columns, not part of the px payload
-    public_shipment_id: str | None
-
-
-@dataclass(frozen=True)
 class TransformResult:
     identity: Identity | None
-    sensor: SensorPart | None
-    location: LocationPart | None
+    sensor: SensorRecord | None  # the PAXAFE sensor record, or None if invalid
+    location: LocationRecord | None  # the PAXAFE location record, or None if invalid
+    # Our own columns, stored beside the PAXAFE records but not part of them (the px
+    # schemas don't have these fields). None whenever their record is None.
+    probe_temperature: Decimal | None = None  # goes with the sensor record
+    shipment_id: str | None = None  # go with the location record
+    public_shipment_id: str | None = None
     identity_errors: tuple[Issue, ...] = ()
     sensor_errors: tuple[Issue, ...] = ()
     location_errors: tuple[Issue, ...] = ()

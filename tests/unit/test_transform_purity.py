@@ -103,12 +103,12 @@ def test_output_records_are_frozen_and_do_not_alias_the_input():
     payload = sample(1)
     result = transform(payload)
     with pytest.raises(ValidationError):
-        result.location.record.address.locality = "changed"
+        result.location.address.locality = "changed"
     with pytest.raises(ValidationError):
-        result.sensor.record.temperature = None
-    dumped = result.location.record.model_dump()
+        result.sensor.temperature = None
+    dumped = result.location.model_dump()
     dumped["address"]["locality"] = "changed"  # a dump is a fresh copy
-    assert result.location.record.address.locality == "Bronx"
+    assert result.location.address.locality == "Bronx"
     assert payload == sample(1)
     probe = transform(sample(4)).warnings[0]
     assert probe.raw is not sample(4)["ProbeTemperature"]
@@ -120,8 +120,8 @@ def test_repeated_transformations_are_identical(number):
     for _ in range(3):
         again = transform(sample(number))
         assert again == first
-        assert canon(again.sensor.record.model_dump() if again.sensor else None) == canon(
-            first.sensor.record.model_dump() if first.sensor else None
+        assert canon(again.sensor.model_dump() if again.sensor else None) == canon(
+            first.sensor.model_dump() if first.sensor else None
         )
 
 
@@ -186,11 +186,9 @@ def test_random_mutations_never_crash_and_valid_parts_always_match_the_schemas()
         assert (result.sensor is None) == bool(result.sensor_errors)
         assert (result.location is None) == bool(result.location_errors)
         if result.sensor:
-            assert schema_errors(result.sensor.record.model_dump(), "px-sensor-schema.json") == []
+            assert schema_errors(result.sensor.model_dump(), "px-sensor-schema.json") == []
             checked += 1
         if result.location:
-            assert (
-                schema_errors(result.location.record.model_dump(), "px-location-schema.json") == []
-            )
+            assert schema_errors(result.location.model_dump(), "px-location-schema.json") == []
             checked += 1
     assert checked > 500  # the mutations exercised real outputs, not just rejections

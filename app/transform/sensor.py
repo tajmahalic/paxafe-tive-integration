@@ -14,18 +14,20 @@ Fahrenheit values are ignored: PAXAFE stores Celsius only.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from app.transform import rules
 from app.transform.models import Accelerometer, SensorRecord
 from app.transform.payload import TivePayload
-from app.transform.result import Identity, SensorPart
+from app.transform.result import Identity
 
 
-def build_sensor(tive: TivePayload, identity: Identity) -> SensorPart:
+def build_sensor(tive: TivePayload, identity: Identity) -> SensorRecord:
     """Only called when the Temperature section was valid."""
     if tive.Temperature is None:
         raise ValueError("build_sensor needs a valid Temperature section")
     accel = tive.Accelerometer
-    record = SensorRecord(
+    return SensorRecord(
         device_id=identity.device_id,
         device_imei=identity.device_imei,
         timestamp=identity.timestamp_ms,
@@ -42,5 +44,8 @@ def build_sensor(tive: TivePayload, identity: Identity) -> SensorPart:
         tilt=None,
         box_open=None,
     )
-    probe = tive.ProbeTemperature.Celsius if tive.ProbeTemperature else None
-    return SensorPart(record=record, probe_temperature=probe)
+
+
+def probe_temperature(tive: TivePayload) -> Decimal | None:
+    """Our own column, stored beside the sensor record (not in the px schema)."""
+    return tive.ProbeTemperature.Celsius if tive.ProbeTemperature else None

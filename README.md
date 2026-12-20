@@ -115,13 +115,14 @@ from app.transform import loads, transform
 
 result = transform(loads(body))  # loads keeps decimals exact; refuses NaN and duplicate keys
 result.identity_errors  # shared failure: neither part was built
-result.sensor, result.sensor_errors  # px sensor record (+ probe), or why not
-result.location, result.location_errors  # px location record (+ shipment IDs), or why not
+result.sensor, result.sensor_errors  # SensorRecord (pydantic), or None and why
+result.location, result.location_errors  # LocationRecord (pydantic), or None and why
+result.probe_temperature, result.shipment_id  # our extra columns, beside the records
 result.warnings  # values coerced, converted or set to null
 
-result.sensor.record.temperature  # a SensorRecord (pydantic), e.g. Decimal("10.08")
-result.sensor.record.model_dump()  # dict with exact Decimals (for Postgres)
-result.sensor.record.model_dump_json()  # JSON with numbers, as the px schema expects
+result.sensor.temperature  # e.g. Decimal("10.08")
+result.sensor.model_dump()  # dict with exact Decimals (for Postgres)
+result.sensor.model_dump_json()  # JSON with numbers, as the px schema expects
 ```
 
 Pydantic models sit at both edges (ADR-028). `app/transform/payload.py` reads the Tive
