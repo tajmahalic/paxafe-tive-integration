@@ -58,7 +58,7 @@ def test_bad_device_name(value, code):
 def test_device_name_kept_exactly():
     result = transform(with_fields(DeviceName=" A571992 "))
     assert result.identity.device_id == " A571992 "
-    assert result.sensor.record["device_id"] == " A571992 "
+    assert result.sensor.record.model_dump()["device_id"] == " A571992 "
 
 
 @pytest.mark.parametrize(
@@ -92,8 +92,8 @@ def test_bad_epoch(value, code):
 def test_epoch_seconds_threshold(epoch, expected_ms, converted):
     result = transform(with_fields(EntryTimeEpoch=epoch, EntryTimeUtc=DELETE))
     assert result.identity.timestamp_ms == expected_ms
-    assert result.sensor.record["timestamp"] == expected_ms
-    assert result.location.record["timestamp"] == expected_ms
+    assert result.sensor.record.model_dump()["timestamp"] == expected_ms
+    assert result.location.record.model_dump()["timestamp"] == expected_ms
     assert codes(result.warnings) == (
         [("epoch_seconds_converted", "EntryTimeEpoch")] if converted else []
     )

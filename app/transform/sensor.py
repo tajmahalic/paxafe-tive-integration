@@ -29,6 +29,7 @@ from app.transform.fields import (
     read_rounded,
     round_value,
 )
+from app.transform.models import Accelerometer, SensorRecord
 from app.transform.result import Identity, Issue, SensorPart
 
 
@@ -70,7 +71,7 @@ def _bounded(
     return optional(field, raw, read, warnings)
 
 
-def _accelerometer(payload: dict[str, Any], warnings: list[Issue]) -> dict[str, Any] | None:
+def _accelerometer(payload: dict[str, Any], warnings: list[Issue]) -> Accelerometer | None:
     accel = optional_object("Accelerometer", payload.get("Accelerometer"), warnings)
     if accel is None:
         return None
@@ -86,7 +87,7 @@ def _accelerometer(payload: dict[str, Any], warnings: list[Issue]) -> dict[str, 
 
     # No range check: the Tive schema only *describes* X/Y/Z as -1..1, and sample #6
     # has Z = 1.001. G has no documented range.
-    return {"x": axis("X"), "y": axis("Y"), "z": axis("Z"), "magnitude": axis("G")}
+    return Accelerometer(x=axis("X"), y=axis("Y"), z=axis("Z"), magnitude=axis("G"))
 
 
 def _probe(payload: dict[str, Any], warnings: list[Issue]) -> Decimal | None:
@@ -109,28 +110,31 @@ def build_sensor(
     temperature = _temperature(payload, errors, warnings)
     humidity = optional_object("Humidity", payload.get("Humidity"), warnings)
     light = optional_object("Light", payload.get("Light"), warnings)
-    record = {
-        "device_id": identity.device_id,
-        "device_imei": identity.device_imei,
-        "timestamp": identity.timestamp_ms,
-        "provider": rules.PROVIDER,
-        "type": rules.DEVICE_TYPE,
-        "temperature": temperature,
-        "humidity": _bounded(
-            "Humidity.Percentage",
-            child(humidity, "Percentage"),
-            rules.HUMIDITY_PLACES,
-            *rules.HUMIDITY_RANGE,
-            warnings,
-        ),
-        "light_level": _bounded(
-            "Light.Lux", child(light, "Lux"), rules.LIGHT_PLACES, rules.LIGHT_MIN, None, warnings
-        ),
-        "accelerometer": _accelerometer(payload, warnings),
-        "tilt": None,
-        "box_open": None,
-    }
+    humidity_value = _bounded(
+        "Humidity.Percentage",
+        child(humidity, "Percentage"),
+        rules.HUMIDITY_PLACES,
+        *rules.HUMIDITY_RANGE,
+        warnings,
+    )
+    light_value = _bounded(
+        "Light.Lux", child(light, "Lux"), rules.LIGHT_PLACES, rules.LIGHT_MIN, None, warnings
+    )
+    accelerometer = _accelerometer(payload, warnings)
     probe = _probe(payload, warnings)
     if errors:
         return None, errors
+    record = SensorRecord(
+        device_id=identity.device_id,
+        device_imei=identity.device_imei,
+        timestamp=identity.timestamp_ms,
+        provider=rules.PROVIDER,
+        type=rules.DEVICE_TYPE,
+        temperature=temperature,
+        humidity=humidity_value,
+        light_level=light_value,
+        accelerometer=accelerometer,
+        tilt=None,
+        box_open=None,
+    )
     return SensorPart(record=record, probe_temperature=probe), errors

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from app.transform.models import LocationRecord, SensorRecord
+
 
 @dataclass(frozen=True)
 class Issue:
@@ -32,13 +34,13 @@ class Identity:
 
 @dataclass(frozen=True)
 class SensorPart:
-    record: dict[str, Any]  # a PAXAFE sensor payload (px-sensor-schema.json)
+    record: SensorRecord  # the PAXAFE sensor record (models.py)
     probe_temperature: Decimal | None  # our own column, not part of the px payload
 
 
 @dataclass(frozen=True)
 class LocationPart:
-    record: dict[str, Any]  # a PAXAFE location payload (px-location-schema.json)
+    record: LocationRecord  # the PAXAFE location record (models.py)
     shipment_id: str | None  # our own columns, not part of the px payload
     public_shipment_id: str | None
 

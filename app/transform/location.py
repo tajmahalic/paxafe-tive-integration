@@ -36,6 +36,7 @@ from app.transform.fields import (
     read_string,
     round_value,
 )
+from app.transform.models import Address, LocationRecord
 from app.transform.result import Identity, Issue, LocationPart
 
 
@@ -92,7 +93,7 @@ def _location_source(location: dict[str, Any] | None, warnings: list[Issue]) -> 
     return optional("Location.LocationMethod", child(location, "LocationMethod"), read, warnings)
 
 
-def _address(location: dict[str, Any] | None, warnings: list[Issue]) -> dict[str, Any] | None:
+def _address(location: dict[str, Any] | None, warnings: list[Issue]) -> Address | None:
     formatted = optional(
         "Location.FormattedAddress", child(location, "FormattedAddress"), read_string, warnings
     )
@@ -149,27 +150,32 @@ def build_location(
     latitude = _coordinate(location, "Latitude", rules.LATITUDE_RANGE, errors, warnings)
     longitude = _coordinate(location, "Longitude", rules.LONGITUDE_RANGE, errors, warnings)
     accuracy = _accuracy(location, warnings)
-    record = {
-        "device_id": identity.device_id,
-        "device_imei": identity.device_imei,
-        "timestamp": identity.timestamp_ms,
-        "provider": rules.PROVIDER,
-        "type": rules.DEVICE_TYPE,
-        "latitude": latitude,
-        "longitude": longitude,
-        "altitude": None,
-        "location_accuracy": accuracy,
-        "location_accuracy_category": accuracy_category(accuracy),
-        "location_source": _location_source(location, warnings),
-        "address": _address(location, warnings),
-        "battery_level": _battery(payload, warnings),
-        "cellular_dbm": _cellular_dbm(payload, warnings),
-        "cellular_network_type": None,
-        "cellular_operator": None,
-        "wifi_access_points": _wifi_access_points(location, warnings),
-    }
+    source = _location_source(location, warnings)
+    address = _address(location, warnings)
+    battery = _battery(payload, warnings)
+    dbm = _cellular_dbm(payload, warnings)
+    wifi = _wifi_access_points(location, warnings)
     shipment_id = optional("ShipmentId", payload.get("ShipmentId"), read_string, warnings)
     public_id = optional("PublicShipmentId", payload.get("PublicShipmentId"), read_string, warnings)
-    if errors:
+    if errors or latitude is None or longitude is None:
         return None, errors
+    record = LocationRecord(
+        device_id=identity.device_id,
+        device_imei=identity.device_imei,
+        timestamp=identity.timestamp_ms,
+        provider=rules.PROVIDER,
+        type=rules.DEVICE_TYPE,
+        latitude=latitude,
+        longitude=longitude,
+        altitude=None,
+        location_accuracy=accuracy,
+        location_accuracy_category=accuracy_category(accuracy),
+        location_source=source,
+        address=address,
+        battery_level=battery,
+        cellular_dbm=dbm,
+        cellular_network_type=None,
+        cellular_operator=None,
+        wifi_access_points=wifi,
+    )
     return LocationPart(record, shipment_id, public_id), errors

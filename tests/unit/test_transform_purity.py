@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.transform import transform
 from tests.unit.transform_helpers import canon, sample, schema_errors
@@ -24,7 +25,6 @@ FORBIDDEN = (
     "psycopg_pool",
     "boto3",
     "botocore",
-    "pydantic",
     "app.api",
     "app.db",
     "app.worker",
@@ -58,7 +58,7 @@ def test_importing_the_transformer_loads_no_infrastructure_packages():
     """Catches indirect imports the AST check can't see."""
     code = (
         "import sys, app.transform; "
-        "bad = [m for m in ('fastapi', 'psycopg', 'boto3', 'botocore', 'pydantic') "
+        "bad = [m for m in ('fastapi', 'psycopg', 'boto3', 'botocore') "
         "if m in sys.modules]; "
         "print(','.join(bad))"
     )
@@ -99,11 +99,16 @@ def test_input_is_never_mutated(payload):
     assert canon(payload) == canon(before)  # including Decimal scale
 
 
-def test_output_does_not_alias_the_input():
+def test_output_records_are_frozen_and_do_not_alias_the_input():
     payload = sample(1)
     result = transform(payload)
-    result.location.record["address"]["locality"] = "changed"
-    result.sensor.record["accelerometer"]["x"] = None
+    with pytest.raises(ValidationError):
+        result.location.record.address.locality = "changed"
+    with pytest.raises(ValidationError):
+        result.sensor.record.temperature = None
+    dumped = result.location.record.model_dump()
+    dumped["address"]["locality"] = "changed"  # a dump is a fresh copy
+    assert result.location.record.address.locality == "Bronx"
     assert payload == sample(1)
     probe = transform(sample(4)).warnings[0]
     assert probe.raw is not sample(4)["ProbeTemperature"]
@@ -115,8 +120,8 @@ def test_repeated_transformations_are_identical(number):
     for _ in range(3):
         again = transform(sample(number))
         assert again == first
-        assert canon(again.sensor.record if again.sensor else None) == canon(
-            first.sensor.record if first.sensor else None
+        assert canon(again.sensor.record.model_dump() if again.sensor else None) == canon(
+            first.sensor.record.model_dump() if first.sensor else None
         )
 
 
@@ -181,9 +186,11 @@ def test_random_mutations_never_crash_and_valid_parts_always_match_the_schemas()
         assert (result.sensor is None) == bool(result.sensor_errors)
         assert (result.location is None) == bool(result.location_errors)
         if result.sensor:
-            assert schema_errors(result.sensor.record, "px-sensor-schema.json") == []
+            assert schema_errors(result.sensor.record.model_dump(), "px-sensor-schema.json") == []
             checked += 1
         if result.location:
-            assert schema_errors(result.location.record, "px-location-schema.json") == []
+            assert (
+                schema_errors(result.location.record.model_dump(), "px-location-schema.json") == []
+            )
             checked += 1
     assert checked > 500  # the mutations exercised real outputs, not just rejections

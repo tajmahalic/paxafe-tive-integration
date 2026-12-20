@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import re
 
+from app.transform.models import Address
+
 _STATE_POSTAL = re.compile(r"(?P<state>[A-Z]{2}) (?P<postal>[0-9]{5}(?:-[0-9]{4})?)")
 
 
-def parse_address(formatted: str) -> dict[str, str | None]:
+def parse_address(formatted: str) -> Address:
     address: dict[str, str | None] = {
         "street": None,
         "locality": None,
@@ -27,7 +29,7 @@ def parse_address(formatted: str) -> dict[str, str | None]:
     }
     parts = [part.strip() for part in formatted.split(",")]
     if len(parts) < 2 or any(not part for part in parts):
-        return address  # no commas, or an empty segment: not a format we understand
+        return Address(**address)  # no commas, or an empty segment: not a format we understand
     *rest, country = parts
     state_postal = _STATE_POSTAL.fullmatch(rest[-1])
     if state_postal:
@@ -41,6 +43,6 @@ def parse_address(formatted: str) -> dict[str, str | None]:
     elif len(rest) == 1:
         address["locality"] = rest[0]  # "London, UK"
     else:
-        return address  # several parts but no US state/postal: don't guess
+        return Address(**address)  # several parts but no US state/postal: don't guess
     address["country"] = country
-    return address
+    return Address(**address)

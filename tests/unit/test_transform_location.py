@@ -24,10 +24,10 @@ def run(**changes):
 def test_coordinate_boundaries_are_valid(lat, lon):
     result = run(Location__Latitude=lat, Location__Longitude=lon)
     assert result.location_errors == ()
-    assert result.location.record["latitude"] == D(lat)
+    assert result.location.record.model_dump()["latitude"] == D(lat)
     if D(lat).is_zero():
-        assert not result.location.record["latitude"].is_signed()  # -0.0 normalized
-    assert schema_errors(result.location.record, LOC) == []
+        assert not result.location.record.model_dump()["latitude"].is_signed()  # -0.0 normalized
+    assert schema_errors(result.location.record.model_dump(), LOC) == []
 
 
 @pytest.mark.parametrize(
@@ -66,15 +66,15 @@ def test_both_coordinates_bad_reports_both():
 
 def test_clean_numeric_string_latitude_is_coerced():
     result = run(Location__Latitude="40.5")
-    assert result.location.record["latitude"] == D("40.5")
+    assert result.location.record.model_dump()["latitude"] == D("40.5")
     assert codes(result.warnings) == [("numeric_string_coerced", "Location.Latitude")]
 
 
 def test_coordinates_keep_their_exact_value():
     """No decimal places are specified for coordinates, so nothing is rounded."""
     result = run(Location__Latitude=D("40.81056234"), Location__Longitude=D("-77.4360"))
-    assert str(result.location.record["latitude"]) == "40.81056234"
-    assert str(result.location.record["longitude"]) == "-77.4360"
+    assert str(result.location.record.model_dump()["latitude"]) == "40.81056234"
+    assert str(result.location.record.model_dump()["longitude"]) == "-77.4360"
 
 
 @pytest.mark.parametrize(
@@ -92,7 +92,7 @@ def test_coordinates_keep_their_exact_value():
     ],
 )
 def test_accuracy_and_category(metres, accuracy, category):
-    record = run(Location__Accuracy__Meters=metres).location.record
+    record = run(Location__Accuracy__Meters=metres).location.record.model_dump()
     assert record["location_accuracy"] == accuracy
     assert type(record["location_accuracy"]) in (int, type(None))
     assert record["location_accuracy_category"] == category
@@ -110,14 +110,14 @@ def test_accuracy_and_category(metres, accuracy, category):
 )
 def test_bad_or_missing_accuracy_is_null(changes, warning):
     result = run(**changes)
-    record = result.location.record
+    record = result.location.record.model_dump()
     assert record["location_accuracy"] is None and record["location_accuracy_category"] is None
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
 
 
 def test_accuracy_uses_meters_only():
     """Kilometers/Miles are ignored even when Meters is missing (no guessing)."""
-    record = run(Location__Accuracy={"Kilometers": D("0.023")}).location.record
+    record = run(Location__Accuracy={"Kilometers": D("0.023")}).location.record.model_dump()
     assert record["location_accuracy"] is None
 
 
@@ -136,7 +136,7 @@ def test_accuracy_uses_meters_only():
 )
 def test_location_source_mapping(method, source, warning):
     result = run(Location__LocationMethod=method)
-    assert result.location.record["location_source"] == source
+    assert result.location.record.model_dump()["location_source"] == source
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
 
 
@@ -158,9 +158,9 @@ def test_location_source_mapping(method, source, warning):
 )
 def test_battery_level(changes, expected, warning):
     result = run(**changes)
-    assert result.location.record["battery_level"] == expected
+    assert result.location.record.model_dump()["battery_level"] == expected
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
-    assert schema_errors(result.location.record, LOC) == []
+    assert schema_errors(result.location.record.model_dump(), LOC) == []
 
 
 @pytest.mark.parametrize(
@@ -179,7 +179,9 @@ def test_battery_level(changes, expected, warning):
 )
 def test_cellular_dbm(raw, expected, warning):
     result = run(Cellular__Dbm=raw)
-    assert canon(result.location.record["cellular_dbm"]) == canon(expected and D(expected))
+    assert canon(result.location.record.model_dump()["cellular_dbm"]) == canon(
+        expected and D(expected)
+    )
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
 
 
@@ -195,7 +197,7 @@ def test_cellular_dbm(raw, expected, warning):
 )
 def test_wifi_access_points(raw, expected, warning):
     result = run(Location__WifiAccessPointUsedCount=raw)
-    assert result.location.record["wifi_access_points"] == expected
+    assert result.location.record.model_dump()["wifi_access_points"] == expected
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
 
 
@@ -211,13 +213,13 @@ def test_wifi_access_points(raw, expected, warning):
 )
 def test_missing_or_bad_address_is_null(raw, expected_address, warning):
     result = run(Location__FormattedAddress=raw)
-    assert result.location.record["address"] == expected_address
+    assert result.location.record.model_dump()["address"] == expected_address
     assert [c for c, _ in codes(result.warnings)] == ([warning] if warning else [])
 
 
 def test_unparseable_address_keeps_full_address():
     address = run(Location__FormattedAddress="Shibuya City, Tokyo 150-0002, Japan")
-    assert address.location.record["address"] == {
+    assert address.location.record.model_dump()["address"] == {
         "street": None,
         "locality": None,
         "state": None,
@@ -232,7 +234,7 @@ def test_shipment_extras_and_not_in_px_record():
     assert result.location.shipment_id is None
     assert result.location.public_shipment_id is None
     assert codes(result.warnings) == [("invalid_type", "PublicShipmentId")]
-    assert "shipment_id" not in result.location.record
+    assert "shipment_id" not in result.location.record.model_dump()
 
 
 def test_optional_problems_are_warnings_even_when_location_is_invalid():
@@ -242,7 +244,7 @@ def test_optional_problems_are_warnings_even_when_location_is_invalid():
 
 
 def test_fixed_null_fields():
-    record = run().location.record
+    record = run().location.record.model_dump()
     assert record["altitude"] is None
     assert record["cellular_network_type"] is None
     assert record["cellular_operator"] is None

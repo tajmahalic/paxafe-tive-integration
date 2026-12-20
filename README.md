@@ -114,15 +114,21 @@ database, queue, HTTP or clock access, and a test enforces that.
 from app.transform import loads, transform
 
 result = transform(loads(body))  # loads keeps decimals exact; refuses NaN and duplicate keys
-result.identity_errors           # shared failure: neither part was built
-result.sensor, result.sensor_errors       # px sensor record (+ probe), or why not
-result.location, result.location_errors   # px location record (+ shipment IDs), or why not
-result.warnings                  # values coerced, converted or set to null
+result.identity_errors  # shared failure: neither part was built
+result.sensor, result.sensor_errors  # px sensor record (+ probe), or why not
+result.location, result.location_errors  # px location record (+ shipment IDs), or why not
+result.warnings  # values coerced, converted or set to null
+
+result.sensor.record.temperature  # a SensorRecord (pydantic), e.g. Decimal("10.08")
+result.sensor.record.model_dump()  # dict with exact Decimals (for Postgres)
+result.sensor.record.model_dump_json()  # JSON with numbers, as the px schema expects
 ```
 
-Each record validates against the supplied px schema. Rounding is half away from zero on
-exact decimals. Mapping tables are at the top of `sensor.py` and `location.py`, and every
-threshold or assumption is in `rules.py`.
+The output records are strict, frozen pydantic models in `app/transform/models.py`
+(`SensorRecord`, `LocationRecord`). They mirror the supplied px JSON Schemas field for
+field, and `tests/unit/test_transform_models.py` fails if a model and its schema drift
+apart. Rounding is half away from zero on exact decimals. Mapping tables are at the top
+of `sensor.py` and `location.py`, and every threshold or assumption is in `rules.py`.
 
 ## Test fixtures
 

@@ -41,6 +41,6 @@ def parts(street, locality, state, postal, country):
     ],
 )
 def test_parse_address(text, expected):
-    result = parse_address(text)
+    result = parse_address(text).model_dump()
     assert result["full_address"] == text
     assert {k: v for k, v in result.items() if k != "full_address"} == expected

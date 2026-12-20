@@ -324,14 +324,14 @@ def test_sample_transforms_exactly(number):
     assert ident.payload_account_id == PAYLOAD_ACCOUNT[number]
 
     assert codes(result.sensor_errors) == s_err
-    assert canon(result.sensor.record) == canon(exp_sensor)
+    assert canon(result.sensor.record.model_dump()) == canon(exp_sensor)
     assert canon(result.sensor.probe_temperature) == canon(exp_probe and D(exp_probe))
 
     assert codes(result.location_errors) == l_err
     if exp_location is None:
         assert result.location is None
     else:
-        assert canon(result.location.record) == canon(exp_location)
+        assert canon(result.location.record.model_dump()) == canon(exp_location)
         assert (result.location.shipment_id, result.location.public_shipment_id) == exp_shipment
 
     assert codes(result.warnings) == warns
@@ -353,9 +353,9 @@ def test_samples_without_device_id_are_rejected_before_either_part(number):
 def test_every_produced_record_validates_against_the_px_schemas(number):
     result = transform(sample(number))
     if result.sensor:
-        assert schema_errors(result.sensor.record, SENSOR_SCHEMA) == []
+        assert schema_errors(result.sensor.record.model_dump(), SENSOR_SCHEMA) == []
     if result.location:
-        assert schema_errors(result.location.record, LOCATION_SCHEMA) == []
+        assert schema_errors(result.location.record.model_dump(), LOCATION_SCHEMA) == []
 
 
 def _schema_example(name: str) -> dict:
@@ -365,12 +365,14 @@ def _schema_example(name: str) -> dict:
 
 
 def test_sample_1_sensor_equals_the_px_schema_example():
-    assert canon(transform(sample(1)).sensor.record) == canon(_schema_example(SENSOR_SCHEMA))
+    assert canon(transform(sample(1)).sensor.record.model_dump()) == canon(
+        _schema_example(SENSOR_SCHEMA)
+    )
 
 
 def test_sample_1_location_equals_the_px_schema_example_except_street():
     """ADR-017: we fill `street`; the px example leaves it null for the same address."""
-    record = transform(sample(1)).location.record
+    record = transform(sample(1)).location.record.model_dump()
     example = _schema_example(LOCATION_SCHEMA)
     assert example["address"]["street"] is None
     assert record["address"]["street"] == "114 Hunts Point Market"

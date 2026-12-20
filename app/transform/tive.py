@@ -27,6 +27,10 @@ def transform(payload: Any) -> TransformResult:
         return TransformResult(None, None, None, identity_errors=(error,))
 
     warnings: list[Issue] = []
+    # Identity: which device sent this and when. DeviceName -> device_id, DeviceId (the
+    # IMEI) -> device_imei, EntryTimeEpoch -> timestamp in ms (when the tracker took the
+    # reading), plus AccountId if present. Every record needs these, so any problem here
+    # rejects the whole message.
     identity, identity_errors = read_identity(payload, warnings)
     if identity is None:
         return TransformResult(
