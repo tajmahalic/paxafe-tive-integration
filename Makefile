@@ -46,8 +46,9 @@ format: ## Auto-format and apply safe lint fixes
 
 check: lint test ## Everything that must pass before work is called done
 
-migrate: ## Apply database migrations (Phase 2)
-	@echo "make migrate: not implemented yet (Phase 2, see PLAN.md)" >&2; exit 2
+migrate: ## Apply database migrations to DATABASE_URL (safe to re-run)
+	uv run python scripts/migrate.py
 
-key: ## Create an API key for an account (Phase 2)
-	@echo "make key: not implemented yet (Phase 2, see PLAN.md)" >&2; exit 2
+key: ## Create an API key: make key ACCOUNT=478 NAME=reviewer (prints it once)
+	@[ -n "$(ACCOUNT)" ] && [ -n "$(NAME)" ] || { echo "usage: make key ACCOUNT=<id> NAME=<label>" >&2; exit 2; }
+	uv run python scripts/create_api_key.py --account "$(ACCOUNT)" --name "$(NAME)"

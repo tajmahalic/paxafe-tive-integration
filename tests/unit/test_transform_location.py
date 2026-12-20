@@ -191,6 +191,8 @@ def test_cellular_dbm(raw, expected, warning):
         (-1, None, "out_of_range"),
         (D("2.5"), None, "invalid_type"),
         (None, None, None),
+        (10**15, 10**15, None),  # the reading limit
+        (10**15 + 1, None, "out_of_range"),  # beyond it: would not fit a bigint column safely
     ],
 )
 def test_wifi_access_points(raw, expected, warning):
