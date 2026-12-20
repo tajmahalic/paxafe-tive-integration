@@ -417,3 +417,25 @@ def test_every_log_line_of_a_request_carries_its_request_id(client, keys, caplog
              if rec.name.startswith("app.")]  # fmt: skip
     assert {line["message"] for line in lines} >= {"webhook accepted", "request"}
     assert all(line["request_id"] == rid for line in lines)
+
+
+def test_worker_results_are_available_to_sender(client, keys, sqs, test_queues):
+    from app.worker.main import handle_message
+
+    response = post(client, SAMPLE_1, keys["478"])
+    assert response.status_code == 202
+    url = test_queues["queue"]
+    [message] = sqs.receive_message(
+        QueueUrl=url,
+        WaitTimeSeconds=1,
+        MessageSystemAttributeNames=["ApproximateReceiveCount"],
+    )["Messages"]
+    handle_message(client.app.state.pool, sqs, url, message, 5)
+    polled = client.get(response.json()["status_url"], headers={"x-api-key": keys["478"]})
+    assert polled.status_code == 200
+    body = polled.json()
+    assert body["status"] == "processed"
+    assert body["outcomes"] == {"sensor": "stored", "location": "stored"}
+    assert body["sensor"]["temperature"] == 10.08
+    assert body["location"]["device_id"] == SAMPLE_1["DeviceName"]
+    assert body["metadata"]["probe_temperature"] == "9.94"

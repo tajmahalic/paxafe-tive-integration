@@ -63,15 +63,22 @@ def ingestion_body(event: dict[str, Any]) -> dict[str, Any]:
         "sensor": event["sensor_data"],
         "location": event["location_data"],
         # Our own columns, kept apart so `sensor`/`location` stay exactly the px records.
-        # Phase 4 stores them with the event; until then they are null.
-        "metadata": {"probe_temperature": None, "shipment_id": None, "public_shipment_id": None},
+        "metadata": {
+            "probe_temperature": (
+                format(event["probe_temperature"], "f")
+                if event["probe_temperature"] is not None
+                else None
+            ),
+            "shipment_id": event["shipment_id"],
+            "public_shipment_id": event["public_shipment_id"],
+        },
         "conflicts": [
             {
                 "part": c["part"],
                 "kept_ingest_event_id": str(c["kept_ingest_event_id"]),
                 "losing_ingest_event_id": str(c["losing_ingest_event_id"]),
                 "differences": c["differences"],
-                "detected_at": _iso(c["detected_at"]),
+                "detected_at": c["detected_at"],
             }
             for c in event["conflicts"]
         ],

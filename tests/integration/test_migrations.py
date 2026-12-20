@@ -38,10 +38,13 @@ def tables(conn) -> set[str]:
 
 
 def test_applies_on_an_empty_database_and_a_rerun_does_nothing(empty_db):
-    assert apply_migrations(empty_db) == ["001_init.sql"]
+    assert apply_migrations(empty_db) == ["001_init.sql", "002_worker.sql"]
     assert tables(empty_db) == EXPECTED_TABLES
     assert apply_migrations(empty_db) == []
-    assert empty_db.execute("SELECT version FROM schema_migrations").fetchall() == [("001",)]
+    assert empty_db.execute("SELECT version FROM schema_migrations").fetchall() == [
+        ("001",),
+        ("002",),
+    ]
 
 
 def test_a_failing_migration_leaves_nothing_behind(empty_db, tmp_path):
@@ -55,6 +58,7 @@ def test_a_failing_migration_leaves_nothing_behind(empty_db, tmp_path):
 
 
 def test_an_edited_applied_migration_is_refused(db, tmp_path):
+    shutil.copy(MIGRATIONS_DIR / "002_worker.sql", tmp_path)
     (tmp_path / "001_init.sql").write_text((MIGRATIONS_DIR / "001_init.sql").read_text() + "\n-- x")
     with pytest.raises(MigrationError, match="edited after it was applied"):
         apply_migrations(db, tmp_path)
