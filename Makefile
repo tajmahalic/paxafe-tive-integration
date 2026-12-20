@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose
 
-.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key api api-up worker
+.PHONY: help install up down reset logs services test test-unit test-integration lint format check migrate key api api-up worker pipeline-up
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -61,3 +61,6 @@ api-up: ## Build and run the API in Docker at http://localhost:8000 (migrates on
 
 worker: ## Run the worker and sweeper (needs `make up` and `make migrate`)
 	uv run python -m app.worker.main
+
+pipeline-up: ## Build and start Postgres, ElasticMQ, API and worker in Compose
+	$(COMPOSE) --profile api --profile worker up -d --build --wait

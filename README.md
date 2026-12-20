@@ -4,8 +4,8 @@ Receives Tive IoT tracker webhooks, validates and transforms them into PAXAFE se
 location records, and stores them in PostgreSQL. Processing is asynchronous: the webhook
 stores the raw payload and enqueues its ID on SQS, and a worker transforms and stores it.
 
-> **Status: Phase 4.** The transformer, database, webhook, worker and sweeper
-> run locally with PostgreSQL and ElasticMQ.
+> **Status: Phase 5.** The full pipeline runs locally with PostgreSQL and ElasticMQ,
+> and the test suite exercises the HTTP server and worker as separate processes.
 
 ## Requirements
 
@@ -177,3 +177,29 @@ with Ctrl-C. A webhook response of `received` still carries a pollable ID. The
 sweeper attempts to enqueue unconfirmed events after two minutes and recover
 stranded queued or processing events after 15 minutes. Failed deliveries stay
 unacknowledged so the queue's redrive policy can move them to its DLQ.
+
+
+## Sender smoke test
+
+From this repository, run:
+
+```bash
+make install
+make pipeline-up
+make key ACCOUNT=478 NAME=local-sender
+make key ACCOUNT=999 NAME=local-sender
+uv run python scripts/send_samples.py --base-url http://127.0.0.1:8000
+```
+
+Use `http://127.0.0.1:8000` as the sender's local API base URL. Store the two
+printed keys securely. The script reads `PAXAFE_API_KEY_478` and
+`PAXAFE_API_KEY_999` from the environment or prompts without echoing them. It
+submits all 13 fixtures under account 478 and repeats sample #10 under account
+999. It prints each terminal status and ingestion ID. Reusing a database can
+produce duplicate or conflict outcomes because it retains earlier readings.
+To stop the complete stack while keeping its data, run
+`docker compose --profile api --profile worker down`.
+
+Run `make up && make check` to exercise the separate test database and queues.
+The end-to-end test checks the 14 submissions through HTTP and a separate worker
+process, then sends the worker SIGTERM and checks its exit code.

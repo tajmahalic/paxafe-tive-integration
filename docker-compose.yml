@@ -1,6 +1,5 @@
 # Local infrastructure: Postgres 16 and ElasticMQ (SQS emulator).
-# The API also runs here (`make api-up`), or on the host with `make api`. The worker
-# arrives in Phase 4.
+# Start the API and worker together with `make pipeline-up`.
 name: paxafe-tive-integration
 
 services:
@@ -40,7 +39,7 @@ services:
   api:
     build: .
     profiles: ["api"]  # not started by `make up`; use `make api-up`
-    environment:
+    environment: &pipeline-environment
       DATABASE_URL: postgresql://paxafe:paxafe@postgres:5432/paxafe
       SQS_QUEUE_URL: http://elasticmq:9324/000000000000/tive-ingest
       SQS_DLQ_URL: http://elasticmq:9324/000000000000/tive-ingest-dlq
@@ -60,6 +59,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  worker:
+    build: .
+    profiles: ["worker"]
+    command: ["python", "-m", "app.worker.main"]
+    environment: *pipeline-environment
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 35s
 
 volumes:
   postgres-data:
