@@ -19,6 +19,7 @@ stores the raw payload and enqueues its ID on SQS, and a worker transforms and s
 ```bash
 make install   # uv sync --locked; creates .env from .env.example if missing
 make up        # Postgres 16 + ElasticMQ, waits until databases and queues are ready
+make migrate   # create the tables (safe to re-run)
 make check     # lint + unit + integration tests
 ```
 
@@ -36,7 +37,8 @@ make check     # lint + unit + integration tests
 | `make test-integration` | Integration tests only |
 | `make lint` / `make format` | Ruff lint + format check / auto-format |
 | `make check` | Lint and all tests; must pass before anything is called done |
-| `make migrate`, `make key` | Placeholders until Phase 2 (they exit non-zero) |
+| `make migrate` | Apply `migrations/*.sql` to `DATABASE_URL`; skips applied files, refuses edited ones |
+| `make key ACCOUNT=478 NAME=reviewer` | Create an API key (and the account if new); prints the key once, stores only its SHA-256 |
 
 ## Local services
 
@@ -94,10 +96,11 @@ app/
   api/           webhook, status, health endpoints        (Phase 3)
   transform/     pure Tive -> PAXAFE transformation
   worker/        SQS worker and sweeper                    (Phase 4)
-  db/            connection pool and all SQL               (Phase 2)
+  db/            migrations runner; all SQL (repo.py)
+  api_keys.py    API key format and hashing
   messaging/     SQS client ("messaging" avoids shadowing stdlib `queue`)
-migrations/      numbered SQL migrations: the authoritative schema (Phase 2)
-scripts/         operational scripts (service check; migrate and key creation later)
+migrations/      numbered SQL migrations: the authoritative schema
+scripts/         service check, migrate, create_api_key
 tests/
   unit/          no services needed
   integration/   real Postgres + ElasticMQ

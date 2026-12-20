@@ -16,7 +16,9 @@ IMEI_PATTERN = r"[0-9]{15}"  # [0-9], not \d: \d also matches non-ASCII digits
 # ADR-012 (assumption): integers below this are epoch *seconds* (sample #6).
 # 100_000_000_000 ms is 1973-03-03; 100_000_000_000 s is the year 5138.
 EPOCH_SECONDS_BELOW = 100_000_000_000
-MAX_TIMESTAMP_MS = 2**63 - 1  # px schema: int64
+# px schema: int64. ADR-029 (assumption): no real reading is after year 9999, and Postgres
+# timestamps can't hold the full int64 range, so the limit is 9999-12-31T23:59:59.999Z.
+MAX_TIMESTAMP_MS = 253_402_300_799_999
 UTC_TOLERANCE_MS = 1000  # EntryTimeUtc has whole seconds
 
 # Decimal places per output field (px schema descriptions, ADR-014: half away from zero).

@@ -415,7 +415,7 @@ OptProbe = Annotated[Decimal | None, optional(_probe_celsius)]
 OptMetres = Annotated[Decimal | None, Field(ge=0), optional(decimal)]
 OptLocationMethod = Annotated[str | None, optional(_location_method)]
 OptText = Annotated[str | None, optional(to_string)]
-OptCount = Annotated[int | None, Field(ge=0), optional(to_integer)]
+OptCount = Annotated[int | None, Field(ge=0, le=int(rules.MAX_ABS_READING)), optional(to_integer)]
 OptBattery = Annotated[
     int | None,
     Field(ge=rules.BATTERY_RANGE[0], le=rules.BATTERY_RANGE[1]),

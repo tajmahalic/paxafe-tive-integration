@@ -73,6 +73,7 @@ def test_device_name_kept_exactly():
         (True, "invalid_type"),  # bool is an int in Python
         (False, "invalid_type"),
         (2**63, "out_of_range"),  # beyond int64 milliseconds
+        (253_402_300_800_000, "out_of_range"),  # 10000-01-01T00:00:00Z: after year 9999
     ],
 )
 def test_bad_epoch(value, code):
@@ -87,6 +88,7 @@ def test_bad_epoch(value, code):
         (1739215646, 1739215646000, True),
         (1739215646000, 1739215646000, False),
         (0, 0, True),
+        (253_402_300_799_999, 253_402_300_799_999, False),  # last ms of year 9999
     ],
 )
 def test_epoch_seconds_threshold(epoch, expected_ms, converted):
