@@ -20,8 +20,10 @@ asynchronously, and a status endpoint reports exactly what happened.
 1. Open **Swagger**, click **Authorize**, paste the 478 key.
 2. `POST /api/webhook/tive` → **Try it out** → pick an example (supplied samples 1, 7, 11)
    → Execute. You get `202` with an `ingest_event_id` and a `status_url`. The hosted demo
-   accounts already hold the supplied samples, so to see `processed` first change
-   `EntryTimeEpoch` to a new value; an unchanged sample settles as `duplicate`.
+   accounts already hold the supplied samples, so to see `processed` first give the
+   example a new time: change `EntryTimeEpoch` and `EntryTimeUtc` together (changing only
+   the epoch also works, with a `utc_mismatch` warning). An unchanged sample settles as
+   `duplicate`.
 3. `GET /api/ingestions/{event_id}` with that id: within a second or two `status` becomes
    terminal, and the body shows the stored `sensor` and `location` records, per-record
    `outcomes`, grouped `errors`, `warnings` and `conflicts`.
@@ -73,7 +75,9 @@ with its reasoning: [docs/DECISIONS.md](docs/DECISIONS.md).
 `POST /api/webhook/tive` answers `202` with `status`:
 - `queued`: the event id is on SQS;
 - `received`: the payload is saved but SQS did not confirm within the webhook's budget
-  (2 s after the commit). The sweeper enqueues it within about 2 minutes. **Do not
+  (2 s after the commit). The sweeper, which runs every 60 s, enqueues events left
+  `received` for 2 minutes, so within about 3 minutes; usually the abandoned send completes
+  within seconds anyway. **Do not
   resend**: the event is already safe.
 
 `GET /api/ingestions/{id}` returns one of:
@@ -114,7 +118,7 @@ later (below).
 
 | Failure | What happens |
 |---|---|
-| SQS down or slow at webhook time | `202 received`; the sweeper (every 60 s) enqueues events left `received` for 2 minutes |
+| SQS down or slow at webhook time | `202 received`; the sweeper (every 60 s) enqueues events left `received` for 2 minutes, so within about 3 minutes |
 | Postgres down | `503`, nothing saved; the sender should retry. `/health` reports it |
 | Worker crashes mid-event | Its transaction rolls back; the message reappears after the 60 s visibility timeout and is processed again |
 | Worker hangs or a message is lost | The sweeper re-enqueues events stuck in `queued` or `processing` for 15 minutes |
@@ -291,8 +295,8 @@ senders, up to 1,000 events per run, fresh devices each run). Full method and da
   locally reached about 100 requests/s at 0.5 CPU (Starter's allocation).
 - **One worker processes about 15 events/s** end to end (one thread, one message per
   receive).
-- **Under overload the API degrades as designed:** at 100 concurrent senders most
-  responses were `202 received` instead of `queued` (the queue hand-off missed its 2 s
+- **Under overload the API degrades as designed:** at 100 concurrent senders an
+  estimated 90% of responses (from sampled logs) were `202 received` instead of `queued` (the queue hand-off missed its 2 s
   budget for lack of CPU), and every event was still processed within 12 s.
 - Not measured: the API on Starter on the hosted stack, and two workers on the hosted
   stack. Two workers were verified correct locally (concurrency tests).

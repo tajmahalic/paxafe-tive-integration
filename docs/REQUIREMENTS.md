@@ -30,9 +30,9 @@ it was verified. "CI" means the test runs in GitHub Actions (`make check`) on ev
 
 | Requirement | Implementation | Tests | Verified |
 |---|---|---|---|
-| Generate payloads based on the Tive schema | `src/lib/generate/` (route simulation, 14 fault kinds, seeded) and Sample mode (the 13 supplied payloads as exact text) | `tests/generate.test.ts` (clean readings validate against `tive-incoming-schema.json`), `tests/samples.test.ts` | CI (Vercel build, tests); hosted |
-| Send them to the Integration API | `src/lib/server/apiClient.ts` behind the sender's own routes; keys stay on the server | `tests/server/apiClient.test.ts`, `tests/routes.test.ts`, `npm run check:bundle` (no secret in the browser) | Hosted |
-| Display the results | `src/app/components/` (webhook response, polled status, outcomes, errors, warnings, records, conflicts) | `tests/poll.test.ts`, `tests/contract.test.ts` | Hosted |
+| Generate payloads based on the Tive schema | `src/lib/generate/` (route simulation, 14 fault kinds, seeded) and Sample mode (the 13 supplied payloads as exact text) | `tests/generate.test.ts` (clean readings validate against `tive-incoming-schema.json`), `tests/samples.test.ts` | CI (GitHub Actions: `npm run check`, `check:bundle`); hosted |
+| Send them to the Integration API | `src/lib/server/apiClient.ts` behind the sender's own routes; keys stay on the server | `tests/server/apiClient.test.ts`, `tests/routes.test.ts`, `npm run check:bundle` (no secret in the browser) | CI; hosted |
+| Display the results | `src/app/components/` (webhook response, polled status, outcomes, errors, warnings, records, conflicts) | `tests/poll.test.ts` (polling), `tests/contract.test.ts` (response parsing); no UI component tests | UI checked by hand on the hosted demo |
 
 ## Focus areas
 
