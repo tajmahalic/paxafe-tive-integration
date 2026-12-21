@@ -153,7 +153,10 @@ exactly the px records, so they validate against the px schemas; our own columns
 `processing`) has `outcomes: null`, empty error groups and warnings, `sensor`/`location`
 null, null `metadata` values and `conflicts: []`. Error bodies (4xx/503) are
 `{"error": {"code", "message"}, "request_id"}`. Code: `app/api/` (`webhook.py`, `status.py`,
-`main.py`).
+`main.py`). Every body is documented by a Pydantic model in `app/api/models.py` (ADR-032);
+`sensor` and `location` are the transformer's `SensorRecord` / `LocationRecord`. The
+OpenAPI document (`/openapi.json`, Swagger at `/docs`) is generated from those models;
+the bodies themselves are still built as dicts and written with `exact_dumps`.
 
 ## 5. Authentication and account isolation
 
@@ -411,8 +414,8 @@ flowchart LR
 - AWS is used only for SQS, through an IAM user restricted to Send/Receive/Delete/
   GetQueueAttributes on the two queues (ADR-021).
 - Migrations run as a pre-deploy step. Secrets are kept in Render environment variables.
-- Live: API `https://paxafe-tive-api.onrender.com` (Render web service, Docker, Starter
-  plan, Virginia), worker as a Render background worker, private Render Postgres 16
+- Live: API `https://paxafe-tive-api.onrender.com` (Render web service, Docker, Free
+  plan, Virginia; it sleeps after 15 idle minutes), worker as a Render background worker, private Render Postgres 16
   (free plan, expires 2027-01-19), and SQS `paxafe-tive-ingest` + DLQ in `us-east-1`
   (60 s visibility, DLQ after 5 receives). Definitions: `render.yaml`, `deploy/sqs.yaml`.
 - Verified on the hosted stack: TEST_MATRIX "Hosted verification".

@@ -47,6 +47,7 @@ Status values: `Accepted`, `Proposed` (not yet needed), `Superseded by ADR-nnn`.
 | 029 | Database schema details (Phase 2) | Decision + Assumption | Accepted |
 | 030 | Mock sender stack and status response contract | Decision | Accepted (stack); contract adopted in Phase 3 with the changes in ADR-031 |
 | 031 | HTTP API details (Phase 3) | Decision + Assumption | Accepted |
+| 032 | Pydantic response models for OpenAPI; responses built as before | Decision | Accepted |
 
 ---
 
@@ -326,8 +327,12 @@ outcomes of all events sharing a key are reconciled.*
   Render background worker, on Render Postgres. SQS and its DLQ run in AWS behind a
   least-privilege IAM user.
 - **Verified (Phase 7).** Two Starter services (web and background worker) in Virginia and
-  a free Postgres 16 instance, which expires after 30 days. The fallback of running the
-  worker in the web process was not needed. The mock sender is hosted on Vercel.
+  a free Postgres 16 instance, which expires after 30 days (2027-01-19). The fallback of
+  running the worker in the web process was not needed. The mock sender is hosted on Vercel.
+- **Later change.** The web service was moved to Render's Free plan on 2026-12-20. It
+  sleeps after 15 idle minutes, so the first request after that takes about a minute, and
+  its CPU quota (0.15 CPU, measured) caps webhook throughput at about 16 requests/s
+  (PERFORMANCE.md). The worker stays on Starter.
 
 ## ADR-022: Mock sender credential strategy
 
@@ -631,3 +636,36 @@ raw payload.
   smoke test checked the API container's logs.
 - **Assumption.** The body is parsed whatever its `Content-Type` (TEST_MATRIX).
 
+## ADR-032: Pydantic response models for OpenAPI; responses built as before
+
+- **Context.** Response bodies were plain dicts, so `/openapi.json` described every body as
+  "any object", Swagger had no Authorize button, and nothing tied the documented shape to
+  the real bodies.
+- **Decision: models document, dicts serialize.** `app/api/models.py` defines
+  `WebhookResponse`, `IngestionStatusResponse`, `HealthResponse` and `ErrorResponse` (with
+  `Outcomes`, `ErrorGroups`, `Issue`, `ProcessingError`, `Metadata`, `Conflict`). They are
+  registered as `response_model` / `responses` on the routes and generate the OpenAPI
+  document. The endpoints still build plain dicts and write them with `exact_dumps`,
+  exactly as before; FastAPI does not apply `response_model` to a returned `Response`.
+- **Why not build the models at runtime.** An earlier version did this and it was
+  removed. `sensor`/`location` are validated by the transformer before they are stored, so
+  revalidating them on every status poll is redundant work. It also needed extra code to
+  keep numbers exact: jsonb returns `Decimal("40")` as `40`, which the strict px models
+  refuse, and Pydantic's JSON mode writes Decimals as floats.
+- **Decision: reuse, don't copy.** `sensor` and `location` are documented as the
+  transformer's `SensorRecord` and `LocationRecord`.
+- **How drift is prevented.** Contract tests validate real HTTP responses (all 13 samples
+  pending and processed, and every error path) against the generated OpenAPI schemas, and
+  compare the documented schemas with independent sources (px schemas, the migration's
+  CHECK lists, the raised error codes). The models are closed (`additionalProperties:
+  false`), so an undocumented field in a response fails those tests.
+- **Decision: OpenAPI details.** `x-api-key` is an `apiKey` security scheme
+  (`APIKeyHeader(auto_error=False)`, documentation only; `authenticate` still decides `401`,
+  so the webhook's check order is unchanged). Each route lists exactly the status codes it
+  sends; FastAPI's default `422` is removed because a malformed request is answered `400`.
+  The webhook's request body is documented by hand (any JSON object, as ADR-020) with
+  three supplied samples as examples, re-inserted after generation because FastAPI drops
+  `null` values from hand-written fragments.
+- **Not covered.** Responses that FastAPI or Starlette produce themselves (unknown route
+  `404 {"detail": ...}`, `405`, an unhandled `500`) are outside the contract and not
+  documented.

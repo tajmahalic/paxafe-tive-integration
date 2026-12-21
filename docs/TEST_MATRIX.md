@@ -221,6 +221,57 @@ the same pass. Historical conflict pairs may differ by processing order.
 | Operator redrives a `failed` event from the DLQ | `failed → processing → final` |
 | Deadlock between two workers | One aborts, its message is redelivered, final state is correct |
 
+## Phase 8A concurrency and reliability tests (implemented)
+
+The tests run locally on `paxafe_test` and ElasticMQ, never on hosted resources. They are in `tests/integration/test_concurrency.py` (in-process, explicit transactions) and `tests/integration/test_worker_processes.py` (two real worker processes run through `worker_harness.py`, which pauses each worker inside T4 until told to commit).
+
+**Synchronization.** Each test holds a transaction open just before COMMIT on purpose, then confirms through `pg_blocking_pids` that the competing session is waiting on exactly that holder. A process reports `start`/`ready` on a pipe, and the test sends messages one at a time, so a paused worker can't take the next one. There are no fixed sleeps; deadlines only bound a failure. Test sessions set `lock_timeout`, so a broken lock fails the test instead of hanging it. All outcomes are checked in the tables (`ingest_events`, `*_readings`, `reading_conflicts`) and the queues.
+
+| Area | Verifies |
+|---|---|
+| Concurrent duplicates and conflicts | Two T4s on the same reading key, run both ways round (earlier event holds the lock first, or later one does), for a duplicate and for a conflict. The waiter blocks on the holder, then reconciles. The earliest-received event is always `stored`, the later one is `duplicate` or `conflict` (location `duplicate`), and a conflict row exists only for a conflict |
+| Out-of-order processing across processes | The later event reaches worker A first and holds the reading. The earlier event goes to worker B, which waits on A, then takes the reading over. The same final rows as above |
+| Transaction rollback | The earlier event's T4 rolls back while the later one waits. The later one becomes `stored`. When the earlier one is redelivered (attempt 2) it takes the reading back and the later one becomes `conflict` |
+| Stale fencing tokens | While attempt 2 is inside T4, attempt 1's T4 and T5 are refused at once. A third delivery's claim waits for attempt 2's commit and then gets nothing. The event ends `processed`, attempts 2, with no errors |
+| Worker crash | Worker A is SIGKILLed between T4 and COMMIT. Its backend goes away, and the row is still `processing` with 1 attempt and no readings. The message becomes visible again (its visibility is forced to 0 to stand in for the 60 s timeout), worker B finishes it as attempt 2, and the DLQ stays empty |
+| Concurrent sweepers | Sweeper 1 is stopped mid-send holding one event's lock. Sweeper 2 skips that event and takes the other two. Every event is sent exactly once and ends `queued` |
+| Sweeper vs worker | A slow but live T4 on an event that looks stranded (`processing` for 16 minutes) is skipped by the sweeper. A claim made while the sweeper re-enqueues an event waits for its commit, then gets attempt 2 |
+| Tenant isolation | With account 478's event held mid-T4, account 999's event for the same IMEI and timestamp finishes T4 on the other process without waiting. Both are `stored` as separate readings with no conflict. A later 478 event, reconciled after both have committed, conflicts only with 478's event |
+
+Deliberate breaks of production code, each reverted afterwards:
+
+| Break | New tests that failed |
+|---|---|
+| Sweeper without `SKIP LOCKED` | 2 (two sweepers; sweeper vs live T4) |
+| T4 own-row check ignores `attempts` (no fencing) | 1 (stale attempts) |
+| Reading upsert always overwrites (no earliest-wins) | 2 (earlier-holds duplicate and conflict) |
+| Reconciliation query ignores `account_id` | 1 (tenant isolation) |
+| Sweeper's final UPDATE without the status/attempts guard | 0, and none possible: the sweeper holds the row `FOR UPDATE` from its SELECT to its UPDATE, so the guard is defence in depth behind that lock |
+
+**Observation, not a defect:** a worker killed during a 20 s long poll can leave its receive request open, and ElasticMQ (and SQS) can hand the next message to that dead connection. The message is then delayed by the visibility timeout (60 s), not lost. The harness shortens its poll to 1 s and stops with SIGTERM for this reason. In production, Render stops the worker with SIGTERM, which shuts it down cleanly (Phase 5).
+
+
+## API response contracts (implemented, ADR-032)
+
+The models document the API; responses are still built as dicts. These tests keep the two
+in step. Expected values come from outside the code under test: the supplied px schemas
+and samples, the migration's CHECK constraints, and the error codes raised in `app/api/`.
+
+| Check | Test |
+|---|---|
+| Each route documents exactly the status codes it sends (no default `422`) | unit `test_each_route_documents_exactly_the_status_codes_it_sends` |
+| `x-api-key` is the only security scheme; webhook and status need it, `/health` doesn't | unit `test_the_api_key_header_is_the_only_security_scheme` |
+| Every error code raised in `app/api/` is in `ErrorCode`, and no others | unit `test_every_error_code_the_api_raises_is_in_the_contract` |
+| Status and outcome enums equal the database's CHECK lists | unit `test_status_and_outcome_enums_match_the_database` |
+| Swagger's `SensorRecord` / `LocationRecord` match the supplied px schemas (fields, px-required keys, nullability, base types) | unit `test_swagger_shows_the_px_records_field_for_field` |
+| Request examples equal supplied samples 1, 7 and 11, nulls included | unit `test_request_examples_are_the_supplied_samples_verbatim` |
+| All 13 samples: 202 and pending bodies, then processed bodies, validate against the OpenAPI schemas; records validate against the px schemas and match the stored rows digit for digit | integration `test_every_sample_matches_the_documented_schemas_before_and_after_processing` |
+| 400, 401, 404, 413 and 503 bodies validate against `ErrorResponse`; `request_id` equals `X-Request-ID` | integration `test_error_bodies_…`, `test_an_unreachable_database_…` |
+| The mock sender's parsing rules still hold | integration `test_the_mock_sender_can_still_read_every_response` |
+
+Deliberate break, reverted: an extra field in the webhook's 202 body made the OpenAPI
+contract test fail.
+
 ## Hosted verification (Phase 7, 2026-12-20)
 
 The API is `https://paxafe-tive-api.onrender.com`, with the worker on Render, private Postgres 16, and AWS SQS + DLQ in us-east-1, deployed from `main` `6eb5f4b`. `scripts/send_samples.py --base-url <hosted> --poll-timeout 90` ran with the hosted 478 and 999 keys on an empty database.
