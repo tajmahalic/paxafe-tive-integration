@@ -2,7 +2,11 @@
 
 Reads log text on stdin (`docker compose logs api`, or Render logs saved to a file),
 keeps the JSON "webhook accepted" lines, optionally only those between two ISO times, and
-prints p50/p95/p99/max per stage in milliseconds:
+prints, per stage, how many lines recorded it (`n`) and its p50/p95/p99/max in
+milliseconds. A stage that did not finish before the response (for example SQS publish
+when the enqueue budget ran out) is absent from that line, so its `n` is lower than the
+line count and its percentiles describe only the requests that completed it. Compare
+`n` before comparing percentiles across stages or runs:
 
     docker compose logs --no-log-prefix api | uv run python scripts/webhook_timings.py
     uv run python scripts/webhook_timings.py --since 2026-12-20T23:30:00Z < render.log
@@ -54,6 +58,7 @@ def summarise(records: Iterable[dict]) -> tuple[int, dict[str, dict[str, float]]
             by_stage.setdefault(name, []).append(float(ms))
     out = {
         name: {
+            "n": len(v),
             "p50": percentile(v, 0.50),
             "p95": percentile(v, 0.95),
             "p99": percentile(v, 0.99),
@@ -72,10 +77,16 @@ def main(argv: list[str] | None = None) -> int:
     count, stats = summarise(timings(sys.stdin, args.since, args.until))
     print(f"{count} accepted webhooks")
     if count:
-        print(f"{'stage':<18}{'p50':>9}{'p95':>9}{'p99':>9}{'max':>9}")
+        print(f"{'stage':<18}{'n':>7}{'p50':>9}{'p95':>9}{'p99':>9}{'max':>9}")
         for name in sorted(stats, key=lambda n: (n == "total", n)):
             s = stats[name]
-            print(f"{name:<18}{s['p50']:>9.1f}{s['p95']:>9.1f}{s['p99']:>9.1f}{s['max']:>9.1f}")
+            mark = "  *" if s["n"] < count else ""
+            print(
+                f"{name:<18}{s['n']:>7}{s['p50']:>9.1f}{s['p95']:>9.1f}"
+                f"{s['p99']:>9.1f}{s['max']:>9.1f}{mark}"
+            )
+        if any(s["n"] < count for s in stats.values()):
+            print("* recorded by fewer lines than were logged: the stage did not finish in time")
     return 0
 
 
