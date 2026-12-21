@@ -26,10 +26,12 @@ from typing import Any
 import anyio
 import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Request, Response, Security
 from starlette.concurrency import run_in_threadpool
 
-from app.api.auth import authenticate
+from app.api.auth import API_KEY_SCHEME, authenticate
+from app.api.examples import TIVE_EXAMPLES
+from app.api.models import ErrorResponse, WebhookResponse
 from app.api.responses import ApiError, json_response
 from app.db import repo
 from app.db.jsonb import exact_dumps
@@ -50,8 +52,72 @@ MAX_DEPTH = 64
 # Postgres text cannot hold NUL, and jsonb refuses unpaired UTF-16 surrogates.
 _UNSTORABLE_TEXT = re.compile("[\x00\ud800-\udfff]")
 
+WEBHOOK_DESCRIPTION = """Saves the raw Tive payload, puts its id on the queue and answers
+`202` at once. The payload's *contents* are not checked here: the worker validates and
+transforms it afterwards, and reports the result through `GET /api/ingestions/{id}`
+(`status_url`). A payload with bad readings is therefore still `202`; it ends `partial` or
+`rejected`.
 
-@router.post(WEBHOOK_PATH, status_code=202)
+Checks, in this order: API key (`401`), size (`413`), JSON object (`400`), storable by
+Postgres (`400`). The account always comes from the API key; an `AccountId` in the
+payload that differs is rejected later by the worker.
+
+Do not resend after a `202`, even one with status `received`: the event is already saved."""
+
+# The webhook reads the raw body itself (exact numbers, size limit while streaming), so
+# FastAPI does not parse it. The schema is documented by hand: any JSON object, with the
+# fields the worker needs listed.
+TIVE_REQUEST_BODY = {
+    "required": True,
+    "description": "A Tive webhook payload, sent as Tive sends it.",
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "description": (
+                    "Any JSON object is accepted and saved. The worker needs `DeviceId` "
+                    "(15-digit IMEI), `DeviceName` and `EntryTimeEpoch`, and maps "
+                    "`Temperature`, `Humidity`, `Light`, `Accelerometer`, `ProbeTemperature`, "
+                    "`Location`, `Battery`, `Cellular`, `ShipmentId` and `PublicShipmentId`. "
+                    "`AccountId` is optional; when present it must match the key's account."
+                ),
+                "additionalProperties": True,
+            },
+            "examples": {
+                name: {"summary": f"Sample {number}: {summary}", "value": payload}
+                for name, (number, summary, payload) in TIVE_EXAMPLES.items()
+            },
+        }
+    },
+}
+
+
+@router.post(
+    WEBHOOK_PATH,
+    status_code=202,
+    response_model=WebhookResponse,
+    dependencies=[Security(API_KEY_SCHEME)],
+    summary="Receive one Tive webhook delivery",
+    description=WEBHOOK_DESCRIPTION,
+    responses={
+        202: {"description": "Saved. Processing is asynchronous: poll `status_url`."},
+        400: {
+            "model": ErrorResponse,
+            "description": (
+                "The body is not a JSON object Postgres can store (`invalid_json`, "
+                "`not_an_object`, `too_deep`, `unstorable_text`, `number_out_of_range`). "
+                "Nothing is saved."
+            ),
+        },
+        401: {"model": ErrorResponse, "description": "Missing, unknown or revoked API key."},
+        413: {"model": ErrorResponse, "description": "The body exceeds the size limit."},
+        503: {
+            "model": ErrorResponse,
+            "description": "The database is unavailable. Nothing is saved; retry.",
+        },
+    },
+    openapi_extra={"requestBody": TIVE_REQUEST_BODY},
+)
 async def receive_tive_webhook(request: Request) -> Response:
     started = monotonic()
     key = await run_in_threadpool(authenticate, request)
