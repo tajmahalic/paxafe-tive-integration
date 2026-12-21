@@ -7,10 +7,18 @@ key, a payload or anything derived from one.
 Stages that run in a worker thread also record how long they waited for a thread
 (`*_thread_wait`). Database stages record how long they waited for a pooled connection
 (`*_pool_wait`) separately from the work done on it (`*_exec`, including the commit).
+
+A timer is shared between the handler and the worker threads it starts, and the SQS publish
+thread may outlive the request: when the enqueue budget runs out, the handler stops waiting
+(`abandon_on_cancel`) and logs its snapshot while the thread keeps running. All access is
+therefore under a lock, and `snapshot()` closes the timer, so a stage that finishes after the
+line is logged is dropped instead of mutating the timer underneath it. A stage absent from a
+line did not finish before the response.
 """
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from time import perf_counter
@@ -25,9 +33,14 @@ class StageTimer:
     def __init__(self) -> None:
         self.started = perf_counter()
         self._ms: dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._closed = False
 
     def add(self, stage: str, seconds: float) -> None:
-        self._ms[stage] = self._ms.get(stage, 0.0) + seconds * 1000
+        """Add to a stage. Safe from any thread; ignored once the timer is closed."""
+        with self._lock:
+            if not self._closed:
+                self._ms[stage] = self._ms.get(stage, 0.0) + seconds * 1000
 
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
@@ -49,8 +62,11 @@ class StageTimer:
         return run
 
     def snapshot(self) -> dict[str, float]:
-        """Every stage so far, plus `total` since the timer was created, in ms."""
-        out = {k: round(v, 1) for k, v in self._ms.items()}
+        """Every stage finished so far, plus `total` since the timer was created, in ms.
+        Closes the timer: later `add` calls (from abandoned threads) are ignored."""
+        with self._lock:
+            self._closed = True
+            out = {k: round(v, 1) for k, v in self._ms.items()}
         out["total"] = round((perf_counter() - self.started) * 1000, 1)
         return out
 

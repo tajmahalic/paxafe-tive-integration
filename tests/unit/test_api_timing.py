@@ -47,3 +47,40 @@ def test_snapshot_holds_only_stage_names_and_numbers():
     timer = StageTimer()
     timer.add("x", 0.001)
     assert all(isinstance(k, str) and isinstance(v, float) for k, v in timer.snapshot().items())
+
+
+def test_snapshotting_while_other_threads_add_stages_is_safe():
+    """An abandoned SQS thread can add a stage while the handler snapshots. Without the
+    lock, iterating a dict that another thread is growing raises RuntimeError."""
+    timer = StageTimer()
+    stop = threading.Event()
+
+    def hammer(i: int) -> None:
+        n = 0
+        while not stop.is_set():
+            timer.add(f"s{i}_{n}", 0.0001)  # a new key every time: the dict keeps growing
+            n += 1
+
+    threads = [threading.Thread(target=hammer, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    try:
+        deadline = time.perf_counter() + 0.5
+        while time.perf_counter() < deadline:
+            with timer._lock:  # reopen so later adds keep landing
+                timer._closed = False
+            timer.snapshot()
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+
+
+def test_a_stage_finishing_after_the_snapshot_is_dropped():
+    timer = StageTimer()
+    timer.add("early", 0.001)
+    logged = timer.snapshot()
+    timer.add("late", 0.001)  # an abandoned thread finishing after the log line
+    assert "late" not in logged
+    assert "late" not in timer.snapshot()
+    assert timer.snapshot()["early"] == logged["early"]
