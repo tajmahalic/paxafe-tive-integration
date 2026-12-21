@@ -324,6 +324,7 @@ and sweeper recovery; fencing against stale workers; safe with more than one wor
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Every decision and assumption with its reasoning (ADR-001 to ADR-032) |
 | [docs/TEST_MATRIX.md](docs/TEST_MATRIX.md) | Expected behaviour per sample and edge case; hosted verification |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Throughput investigation, method and limitations |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Each exercise requirement mapped to code, tests and verification |
 
 ## Layout
 
