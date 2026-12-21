@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 from fastapi import Request
+from fastapi.security import APIKeyHeader
 
 from app.api.responses import ApiError
 from app.api.timing import timed_connection
 from app.db import repo
 
 API_KEY_HEADER = "x-api-key"
+# For OpenAPI only (the Authorize button in Swagger). auto_error=False, so it never answers
+# on its own: `authenticate` below is what checks the key and decides 401.
+API_KEY_SCHEME = APIKeyHeader(
+    name=API_KEY_HEADER,
+    scheme_name="ApiKey",
+    description="An API key issued for one account. The key decides the account.",
+    auto_error=False,
+)
 
 
 def authenticate(request: Request) -> repo.ApiKey:
