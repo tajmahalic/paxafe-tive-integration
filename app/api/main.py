@@ -24,7 +24,7 @@ from psycopg_pool import ConnectionPool
 
 from app.api import status, webhook
 from app.api.models import HealthResponse
-from app.api.responses import ApiError, error_response, json_model
+from app.api.responses import ApiError, error_response, json_response
 from app.config import Settings, get_settings
 from app.logs import configure_logging, request_id
 from app.messaging.sqs import make_sqs_client
@@ -120,8 +120,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with request.app.state.pool.connection() as conn:
                 conn.execute("SELECT 1")
         except (psycopg.Error, OSError):
-            return json_model(HealthResponse(status="unavailable", database="unreachable"), 503)
-        return json_model(HealthResponse(status="ok", database="ok"))
+            return json_response({"status": "unavailable", "database": "unreachable"}, 503)
+        return json_response({"status": "ok", "database": "ok"})
 
     @app.middleware("http")
     async def request_ids(request: Request, call_next) -> Response:

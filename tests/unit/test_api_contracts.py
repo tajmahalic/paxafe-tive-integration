@@ -3,18 +3,16 @@
 Expected values come from outside the code under test: the supplied px JSON Schemas and
 samples, the database's CHECK constraints in migrations/, and the error codes raised in
 app/api/. The HTTP bodies themselves are checked against the OpenAPI schemas in
-tests/integration/test_api_contracts.py.
+tests/integration/test_api_contracts.py. The models are documentation only (ADR-032), so
+there is nothing here about how they serialize: responses are not built from them.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import get_args
-from uuid import UUID
 
 import pytest
 
@@ -22,7 +20,6 @@ from app.api import models
 from app.api.examples import TIVE_EXAMPLES
 from app.api.main import create_app
 from app.config import Settings
-from app.db.jsonb import exact_dumps
 from app.transform import LocationRecord, SensorRecord
 from tests.conftest import FIXTURES
 
@@ -214,73 +211,3 @@ def test_request_examples_are_the_supplied_samples_verbatim(spec):
     assert {name: e["value"] for name, e in content["examples"].items()} == {
         name: payload for name, (_, _, payload) in TIVE_EXAMPLES.items()
     }
-
-
-# --- serialization: exact numbers, same strings ---------------------------------------
-
-
-def pending_body(**overrides) -> dict:
-    body = {
-        "ingest_event_id": UUID("5e000d61-7caa-435a-b4c1-2f0e8a3d6b9a"),
-        "status": "queued",
-        "received_at": datetime(2026, 12, 20, 10, 0, 0, 123456, tzinfo=UTC),
-        "status_changed_at": datetime(2026, 12, 20, 10, 0, 1, tzinfo=UTC),
-        "attempts": 0,
-        "outcomes": None,
-        "errors": {"identity": [], "sensor": [], "location": [], "processing": []},
-        "warnings": [],
-        "sensor": None,
-        "location": None,
-        "metadata": {"probe_temperature": None, "shipment_id": None, "public_shipment_id": None},
-        "conflicts": [],
-    }
-    return {**body, **overrides}
-
-
-def test_ids_and_times_serialize_to_the_same_strings_as_before():
-    text = exact_dumps(models.IngestionStatusResponse(**pending_body()).model_dump())
-    assert text == (
-        '{"ingest_event_id": "5e000d61-7caa-435a-b4c1-2f0e8a3d6b9a", "status": "queued", '
-        '"received_at": "2026-12-20T10:00:00.123456Z", '
-        '"status_changed_at": "2026-12-20T10:00:01Z", "attempts": 0, "outcomes": null, '
-        '"errors": {"identity": [], "sensor": [], "location": [], "processing": []}, '
-        '"warnings": [], "sensor": null, "location": null, '
-        '"metadata": {"probe_temperature": null, "shipment_id": null, '
-        '"public_shipment_id": null}, "conflicts": []}'
-    )
-
-
-def test_decimals_inside_issues_and_records_are_written_exactly():
-    issue = {"code": "c", "field": "f", "message": "m", "raw": Decimal("95.0")}
-    sensor = SensorRecord(
-        device_id="A",
-        device_imei="357937071562104",
-        timestamp=0,
-        provider="Tive",
-        type="Active",
-        temperature=Decimal("10.50"),
-        humidity=None,
-        light_level=None,
-        accelerometer=None,
-        tilt=None,
-        box_open=None,
-    )
-    body = models.IngestionStatusResponse(
-        **pending_body(warnings=[issue], sensor=sensor, status="processed")
-    )
-    text = exact_dumps(body.model_dump())
-    assert '"raw": 95.0' in text
-    assert '"temperature": 10.50' in text
-
-
-def test_a_stored_whole_number_becomes_a_decimal_again_only_where_the_model_says_so():
-    # Postgres jsonb returns Decimal("40") as 40, which the strict px models refuse.
-    stored = {"latitude": 40, "battery_level": 65, "address": None, "altitude": None}
-    fixed = models.exact_numbers(stored, LocationRecord)
-    assert fixed["latitude"] == Decimal(40) and type(fixed["latitude"]) is Decimal
-    assert type(fixed["battery_level"]) is int  # an int field stays an int
-
-
-def test_unknown_fields_are_refused():
-    with pytest.raises(ValueError, match="extra"):
-        models.HealthResponse(status="ok", database="ok", extra=1)

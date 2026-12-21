@@ -12,7 +12,6 @@ import json
 from decimal import Decimal
 from typing import Any
 
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
@@ -232,15 +231,3 @@ def test_the_mock_sender_can_still_read_every_response(client, key, worker_pool)
             assert all(isinstance(issue[k], str) for k in ("code", "message"))
     assert all(v is None or isinstance(v, str) for v in body["outcomes"].values())
     assert isinstance(body["sensor"], dict) and isinstance(body["location"], dict)
-
-
-def test_a_stored_record_that_breaks_the_px_contract_is_not_served(client, key, db, api_settings):
-    """A record the transformer could not have built fails loudly instead of reaching a
-    client: the request is a 500, and the row is untouched."""
-    event_id = post(client, SAMPLES[0]["payload"], key).json()["ingest_event_id"]
-    db.execute(
-        "UPDATE ingest_events SET sensor_data = %s WHERE id = %s",
-        (psycopg.types.json.Jsonb({"temperature": "10.5"}), event_id),
-    )
-    with TestClient(create_app(api_settings), raise_server_exceptions=False) as c:
-        assert c.get(f"/api/ingestions/{event_id}", headers=auth(key)).status_code == 500

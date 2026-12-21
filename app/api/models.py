@@ -1,53 +1,35 @@
-"""Typed contracts for every HTTP response body the Integration API sends.
+"""Pydantic models of every HTTP response body, for the OpenAPI document (ADR-032).
 
-The endpoints build these models and write them with the exact JSON writer
-(`app.api.responses.json_model`), so the models are the runtime contract, not just
-documentation. Two rules keep the wire format exactly what it was before the models:
+They are documentation, not the serialization path. The endpoints build plain dicts and
+write them with the exact JSON writer (`app/api/responses.py`), so Decimals go out exactly
+and a status poll does not revalidate records that were validated before they were
+stored. tests/integration/test_api_contracts.py checks real responses against the
+OpenAPI schemas generated from these models, so the two cannot drift apart.
 
-- Numbers stay exact. `model_dump()` (Python mode) keeps Decimals, and `exact_dumps`
-  writes them as the numbers they are. Pydantic's JSON mode is never used for a body: it
-  would write the px records' Decimals as floats (0.990 -> 0.99).
-- Identifiers and timestamps are typed (UUID, datetime) for validation and for the
-  OpenAPI `format`, but serialize to the same strings as before.
-
-The sensor and location records are the transformer's own `SensorRecord` and
-`LocationRecord`, so Swagger shows the PAXAFE schemas, and a stored record that no
-longer matches them fails loudly instead of reaching a client.
+`sensor` and `location` are the transformer's own `SensorRecord` and `LocationRecord`, so
+Swagger shows the PAXAFE schemas without a second copy of them.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from decimal import Decimal
-from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from datetime import datetime
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 
 from app.transform.models import LocationRecord, SensorRecord
 
-
-def iso_utc(value: datetime) -> str:
-    """UTC with a `Z` suffix; microseconds only when non-zero (Python's isoformat)."""
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-EventId = Annotated[
-    UUID,
-    PlainSerializer(str, return_type=str),
-    WithJsonSchema({"type": "string", "format": "uuid"}),
-]
-# Any JSON value, passed through untouched so a Decimal stays exact. Pydantic's JsonValue
-# would refuse Decimal, and coercing it would lose digits.
-ExactJson = Annotated[Any, WithJsonSchema({"description": "Any JSON value."})]
+EventId = Annotated[UUID, WithJsonSchema({"type": "string", "format": "uuid"})]
+# Any JSON value. Numbers in it are written exactly (Decimal), so the schema is left open.
+AnyJson = Annotated[Any, WithJsonSchema({"description": "Any JSON value."})]
 Timestamp = Annotated[
     datetime,
-    PlainSerializer(iso_utc, return_type=str),
     WithJsonSchema(
         {
             "type": "string",
             "format": "date-time",
+            "description": "UTC, with a `Z` suffix.",
             "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$",
             "examples": ["2026-12-20T10:00:00.123456Z"],
         }
@@ -84,7 +66,8 @@ ErrorCode = Literal[
 
 
 class ApiModel(BaseModel):
-    """Closed: a field the contract does not name is an error, not a silent addition."""
+    """Closed (`additionalProperties: false`): a body with a field the contract does not
+    name fails the contract tests."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -128,7 +111,7 @@ class Issue(ApiModel):
         description="Dotted path in the Tive payload.", examples=["Location.Latitude"]
     )
     message: str
-    raw: ExactJson = Field(
+    raw: AnyJson = Field(
         description="The offending input value, when there is one. Numbers are exact."
     )
 
@@ -172,7 +155,7 @@ class Conflict(ApiModel):
     part: Literal["sensor", "location"]
     kept_ingest_event_id: EventId
     losing_ingest_event_id: EventId
-    differences: dict[str, list[ExactJson]] = Field(
+    differences: dict[str, list[AnyJson]] = Field(
         description="Field name -> [kept value, losing value]. Decimals are exact strings.",
         examples=[{"temperature": ["10.08", "10.00"]}],
     )
@@ -224,37 +207,3 @@ class ErrorResponse(ApiModel):
     request_id: str | None = Field(
         description="Matches the `X-Request-ID` header and the API's log lines."
     )
-
-
-# --- reading stored records back --------------------------------------------------
-
-
-def exact_numbers(record: Any, model: type[BaseModel]) -> Any:
-    """A stored px record with each whole number in a Decimal field made a Decimal again.
-
-    Postgres jsonb keeps numbers exactly but writes `Decimal("40")` back as `40`, which the
-    strict transform models reject. Only `int`s in fields the model declares as Decimal are
-    changed; everything else is validated strictly as it is.
-    """
-    if not isinstance(record, dict):
-        return record
-    fixed = dict(record)
-    for name, info in model.model_fields.items():
-        value = fixed.get(name)
-        kinds = _types(info.annotation)
-        if Decimal in kinds and isinstance(value, int) and not isinstance(value, bool):
-            fixed[name] = Decimal(value)
-        else:
-            models = [t for t in kinds if isinstance(t, type) and issubclass(t, BaseModel)]
-            nested = models[0] if models else None
-            if nested is not None:
-                fixed[name] = exact_numbers(value, nested)
-    return fixed
-
-
-def _types(annotation: Any) -> tuple[Any, ...]:
-    if get_origin(annotation) in (Union, UnionType):
-        return tuple(t for arg in get_args(annotation) for t in _types(arg))
-    if get_origin(annotation) is Annotated:
-        return _types(get_args(annotation)[0])
-    return (annotation,)

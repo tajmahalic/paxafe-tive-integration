@@ -10,23 +10,16 @@ null, every `metadata` value null and `conflicts: []`. Phase 4 fills them in.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, Security
 
 from app.api.auth import API_KEY_SCHEME, authenticate
-from app.api.models import (
-    ErrorGroups,
-    ErrorResponse,
-    IngestionStatusResponse,
-    Metadata,
-    Outcomes,
-    exact_numbers,
-)
-from app.api.responses import ApiError, json_model
+from app.api.models import ErrorResponse, IngestionStatusResponse
+from app.api.responses import ApiError, json_response
 from app.db import repo
-from app.transform.models import LocationRecord, SensorRecord
 
 router = APIRouter()
 
@@ -87,51 +80,55 @@ def get_ingestion(
         event = repo.get_ingestion(conn, parsed, key.account_id)
     if event is None:
         raise _not_found()
-    return json_model(ingestion_body(event))
+    return json_response(ingestion_body(event))
 
 
 def _not_found() -> ApiError:
     return ApiError(404, "not_found", "no ingestion with this id for this API key's account")
 
 
-def ingestion_body(event: dict[str, Any]) -> IngestionStatusResponse:
+def ingestion_body(event: dict[str, Any]) -> dict[str, Any]:
     sensor_outcome, location_outcome = event["sensor_outcome"], event["location_outcome"]
     outcomes = (
         None
         if sensor_outcome is None and location_outcome is None
-        else Outcomes(sensor=sensor_outcome, location=location_outcome)
+        else {"sensor": sensor_outcome, "location": location_outcome}
     )
-    return IngestionStatusResponse(
-        ingest_event_id=event["id"],
-        status=event["status"],
-        received_at=event["received_at"],
-        status_changed_at=event["status_changed_at"],
-        attempts=event["attempts"],
-        outcomes=outcomes,
-        errors=group_errors(event["errors"]),
-        warnings=event["warnings"],
-        sensor=_record(event["sensor_data"], SensorRecord),
-        location=_record(event["location_data"], LocationRecord),
+    return {
+        "ingest_event_id": str(event["id"]),
+        "status": event["status"],
+        "received_at": _iso(event["received_at"]),
+        "status_changed_at": _iso(event["status_changed_at"]),
+        "attempts": event["attempts"],
+        "outcomes": outcomes,
+        "errors": group_errors(event["errors"]),
+        "warnings": event["warnings"],
+        "sensor": event["sensor_data"],
+        "location": event["location_data"],
         # Our own columns, kept apart so `sensor`/`location` stay exactly the px records.
-        metadata=Metadata(
-            probe_temperature=(
+        "metadata": {
+            "probe_temperature": (
                 format(event["probe_temperature"], "f")
                 if event["probe_temperature"] is not None
                 else None
             ),
-            shipment_id=event["shipment_id"],
-            public_shipment_id=event["public_shipment_id"],
-        ),
-        conflicts=event["conflicts"],
-    )
+            "shipment_id": event["shipment_id"],
+            "public_shipment_id": event["public_shipment_id"],
+        },
+        "conflicts": [
+            {
+                "part": c["part"],
+                "kept_ingest_event_id": str(c["kept_ingest_event_id"]),
+                "losing_ingest_event_id": str(c["losing_ingest_event_id"]),
+                "differences": c["differences"],
+                "detected_at": c["detected_at"],
+            }
+            for c in event["conflicts"]
+        ],
+    }
 
 
-def _record(data: Any, model: type[SensorRecord | LocationRecord]) -> Any:
-    """The stored px record as the transformer's own model, validated strictly."""
-    return None if data is None else model.model_validate(exact_numbers(data, model))
-
-
-def group_errors(errors: list[dict[str, Any]]) -> ErrorGroups:
+def group_errors(errors: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Stored errors carry a `part` (identity, sensor or location). Anything else, such as
     a worker failure recorded by T5, is a `processing` error."""
     groups: dict[str, list[dict[str, Any]]] = {name: [] for name in ERROR_GROUPS}
@@ -139,4 +136,10 @@ def group_errors(errors: list[dict[str, Any]]) -> ErrorGroups:
         part = error.get("part")
         issue = {k: v for k, v in error.items() if k != "part"}
         groups[part if part in ("identity", "sensor", "location") else "processing"].append(issue)
-    return ErrorGroups(**groups)
+    return groups
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")

@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from app.api import webhook
 from app.api.main import create_app
 from app.db import repo
-from app.transform import loads, transform
 from tests.conftest import FIXTURES
 
 LIMIT = 65_536
@@ -346,15 +345,7 @@ def test_status_shows_errors_by_part_outcomes_records_and_conflicts(client, keys
     """Phase 4 writes these; here they are written directly to check the response shape."""
     first = post(client, SAMPLE_1, keys["478"]).json()["ingest_event_id"]
     event_id = post(client, SAMPLE_1, keys["478"]).json()["ingest_event_id"]
-    # A complete px record, as the worker stores it, with trailing-zero decimals to check.
-    built = transform(loads(json.dumps(SAMPLE_1))).sensor
-    record = built.model_copy(
-        update={
-            "temperature": D("10.08"),
-            "accelerometer": built.accelerometer.model_copy(update={"magnitude": D("0.990")}),
-        }
-    )
-    sensor = record.model_dump()
+    sensor = {"temperature": D("10.08"), "accelerometer": {"magnitude": D("0.990")}}
     errors = [
         {"part": "location", "code": "out_of_range", "field": "Location.Latitude",
          "message": "95 is above the maximum 90", "raw": D("95.0")},
@@ -383,9 +374,7 @@ def test_status_shows_errors_by_part_outcomes_records_and_conflicts(client, keys
         ],
         "processing": [{"code": "unexpected", "message": "boom"}],
     }  # fmt: skip
-    assert body["sensor"] == json.loads(record.model_dump_json())
-    assert body["sensor"]["temperature"] == 10.08
-    assert body["sensor"]["accelerometer"]["magnitude"] == 0.99
+    assert body["sensor"] == {"temperature": 10.08, "accelerometer": {"magnitude": 0.99}}
     assert '"magnitude": 0.990' in r.text  # written exactly, not via float
     assert '"raw": 95.0' in r.text
     [conflict] = body["conflicts"]

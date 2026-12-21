@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.auth import API_KEY_SCHEME, authenticate
 from app.api.examples import TIVE_EXAMPLES
 from app.api.models import ErrorResponse, WebhookResponse
-from app.api.responses import ApiError, json_model
+from app.api.responses import ApiError, json_response
 from app.db import repo
 from app.db.jsonb import exact_dumps
 from app.messaging.sqs import message_body
@@ -133,10 +133,12 @@ async def receive_tive_webhook(request: Request) -> Response:
         "webhook accepted",
         extra={"fields": {"ingest_event_id": str(event.id), "status": status}},
     )
-    body_out = WebhookResponse(
-        ingest_event_id=event.id, status=status, status_url=f"/api/ingestions/{event.id}"
-    )
-    return json_model(body_out, 202)
+    body_out = {
+        "ingest_event_id": str(event.id),
+        "status": status,
+        "status_url": f"/api/ingestions/{event.id}",
+    }
+    return json_response(body_out, 202)
 
 
 async def _read_body(request: Request, limit: int) -> bytes:
