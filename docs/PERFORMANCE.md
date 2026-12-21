@@ -24,6 +24,13 @@ Postgres (free, 0.1 CPU) also hit its limit in bursts, and it serves the worker 
 is the likely next constraint. The worker is a separate ceiling of about 15 events/s for
 end-to-end processing (see below). Neither of these limits webhook acceptance today.
 
+**What this rests on.** Hosted SQS publish latency and Postgres lock statistics were not
+measured. That SQS and Postgres locks are not the limit is inferred: there were no enqueue
+failures, the `received` fallbacks coincided with CPU starvation, and locally the plateau
+moved with the API's CPU cap alone while Postgres and the queue stayed the same. A hosted
+run with the (now deployed) stage timings and `pg_stat_activity` / `pg_locks` sampling
+would confirm it.
+
 ## 1. Throughput and latency versus concurrency (hosted)
 
 Setup: API on the free plan (0.15 CPU, 512 MB), worker on Starter (0.5 CPU, one
@@ -137,8 +144,8 @@ Executing versus waiting:
 | API CPU (free plan) | **Confirmed bottleneck** | pinned at limit; 90% of periods throttled locally; 0.15 → 0.5 CPU raised local throughput about 11× |
 | Database pool too small | Secondary | waits shrink when CPU rises; matters only at concurrency ≥ 50 on 0.5 CPU |
 | Thread pool limit (40 tokens) | Not limiting | thread waits track CPU throttling; at most about 50 requests in flight |
-| Postgres CPU or locks | Not the current limit; next candidate | hit 0.1 in bursts; local Postgres was uncapped and the API still plateaued at 0.15 CPU. Lock statistics not collected. |
-| SQS latency or throttling | Not limiting | no `enqueue failed` warnings. The `received` fallbacks at concurrency 100 were budget expiry under CPU starvation, not SQS errors. Hosted publish latency not measured. |
+| Postgres CPU or locks | Not the current limit (inferred); next candidate | hit 0.1 in bursts; local Postgres was uncapped and the API still plateaued at 0.15 CPU. Lock statistics not collected. |
+| SQS latency or throttling | Not limiting (inferred) | no `enqueue failed` warnings. The `received` fallbacks at concurrency 100 were budget expiry under CPU starvation, not SQS errors. Hosted publish latency not measured. |
 | Load generator | Not limiting | the same Mac drove the local API at more than 100 req/s; undici keeps connections alive |
 | Status polling contention | Not in these runs | polling began after sends finished; a mixed send-and-poll run was not done |
 | Worker | Separate ceiling for processing, not acceptance | about 15 events/s at ≤ 0.12 CPU: one thread, one message per receive, several network round trips per event |

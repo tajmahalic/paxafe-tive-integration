@@ -168,8 +168,11 @@ the bodies themselves are still built as dicts and written with `exact_dumps`.
   - absent → the key's account is used (samples #2, #5, #9, #11, #13 have none);
   - present and different → `rejected` (`account_mismatch`). The transformer is not
     involved; this is an ingestion rule (ADR-018).
-- `account_id` is on every table and is the first column of every natural key and lookup
-  index. `GET /api/ingestions/{id}` returns `404` for another account's event, so other
+- `account_id` is a required column on every table and the first column of each natural
+  key and natural-key lookup index. Composite foreign keys on `(account_id, id)` stop a
+  reading or conflict from referencing another account's event. Unique keys on globally
+  unique values (surrogate ids, `key_hash`, `receive_seq`) and the sweeper's status indexes
+  are not tenant-prefixed. `GET /api/ingestions/{id}` returns `404` for another account's event, so other
   accounts' IDs aren't revealed.
 - Never log API keys. Log `key_prefix` only.
 

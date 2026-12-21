@@ -76,8 +76,9 @@ with its reasoning: [docs/DECISIONS.md](docs/DECISIONS.md).
 - `queued`: the event id is on SQS;
 - `received`: the payload is saved but SQS did not confirm within the webhook's budget
   (2 s after the commit). The sweeper, which runs every 60 s, enqueues events left
-  `received` for 2 minutes, so within about 3 minutes; usually the abandoned send completes
-  within seconds anyway. **Do not
+  `received` for 2 minutes, so normally within about 3 minutes, provided the worker,
+  Postgres and SQS are healthy and the sweeper isn't already busy with a backlog. Usually
+  the abandoned send completes within seconds anyway. **Do not
   resend**: the event is already safe.
 
 `GET /api/ingestions/{id}` returns one of:
@@ -118,7 +119,7 @@ later (below).
 
 | Failure | What happens |
 |---|---|
-| SQS down or slow at webhook time | `202 received`; the sweeper (every 60 s) enqueues events left `received` for 2 minutes, so within about 3 minutes |
+| SQS down or slow at webhook time | `202 received`; the sweeper (every 60 s) enqueues events left `received` for 2 minutes: normally within about 3 minutes while the worker, Postgres and SQS are healthy; longer if any is down or a backlog is being worked through |
 | Postgres down | `503`, nothing saved; the sender should retry. `/health` reports it |
 | Worker crashes mid-event | Its transaction rolls back; the message reappears after the 60 s visibility timeout and is processed again |
 | Worker hangs or a message is lost | The sweeper re-enqueues events stuck in `queued` or `processing` for 15 minutes |
@@ -142,10 +143,17 @@ Tables (`migrations/001_init.sql`, the authoritative schema):
 
 - **The API key decides the account**, never the payload. A payload `AccountId` that
   differs from the key's account is `rejected`; a missing one uses the key's (ADR-018).
-- **`account_id` is on every row and leads every unique key and index.** Composite
-  foreign keys `(account_id, id)` make it impossible to link one account's reading to
-  another account's event. Another account's event id gets the same `404` as an unknown
-  one.
+- **`account_id` is a required column on every table.** The natural keys are scoped by
+  tenant: `UNIQUE (account_id, provider, device_imei, timestamp_ms)` on `sensor_readings`
+  and on `location_readings`, and the lookup indexes for natural keys and an account's
+  events start with `account_id`. The other unique keys are on globally unique values
+  (surrogate ids, `key_hash`, `receive_seq`), and the sweeper's indexes are operational
+  ones on `status`/timestamps across all accounts.
+- **Composite foreign keys keep links inside one account:** events reference
+  `api_keys (account_id, id)`, readings reference `ingest_events (account_id, id,
+  receive_seq)`, and `reading_conflicts` references `ingest_events (account_id, id)` for
+  both events. A row in one account can't point at another account's key or event.
+  Another account's event id gets the same `404` as an unknown one.
 - **Exact numbers.** Payloads are parsed with exact decimals and stored as jsonb/numeric;
   nothing goes through a float. Rounded px values use `numeric(19, places)`; coordinates
   are unrounded `numeric`. Responses write the same digits back (`0.990`, not `0.99`).
@@ -298,8 +306,10 @@ senders, up to 1,000 events per run, fresh devices each run). Full method and da
 - **Under overload the API degrades as designed:** at 100 concurrent senders an
   estimated 90% of responses (from sampled logs) were `202 received` instead of `queued` (the queue hand-off missed its 2 s
   budget for lack of CPU), and every event was still processed within 12 s.
-- Not measured: the API on Starter on the hosted stack, and two workers on the hosted
-  stack. Two workers were verified correct locally (concurrency tests).
+- Not measured: hosted SQS publish latency and Postgres lock statistics, so ruling them
+  out as limits is an inference (no enqueue failures; the plateau followed the API's CPU
+  cap with Postgres held the same locally), not a measurement. Also not measured: the API
+  on Starter on the hosted stack, and two workers on the hosted stack. Two workers were verified correct locally (concurrency tests).
 
 ## Guarantees versus future work
 

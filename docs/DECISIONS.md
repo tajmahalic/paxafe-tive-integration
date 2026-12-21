@@ -299,8 +299,12 @@ outcomes of all events sharing a key are reconciled.*
 - **Requirement.** `AccountId` is described as being "for data segregation".
 - **Decision.** The account comes from the API key. A payload `AccountId` that disagrees
   is `rejected` (account mismatch); one that's absent falls back to the key's account.
-  `account_id` is on every row and leads every natural key and index. The status endpoint
-  returns `404` across accounts.
+  `account_id` is a required column on every table and leads the natural keys
+  (`UNIQUE (account_id, provider, device_imei, timestamp_ms)` on both reading tables) and
+  the natural-key lookup indexes. Composite foreign keys on `(account_id, id)` keep events,
+  readings and conflicts inside one account. Unique keys on globally unique values
+  (surrogate ids, `key_hash`, `receive_seq`) and the sweeper's status indexes are not
+  tenant-prefixed. The status endpoint returns `404` across accounts.
 - **Rationale.** Without `account_id` in the natural key, one tenant could pre-insert a
   reading for another tenant's device and turn the genuine one into a "conflict".
 - **Deferred.** Postgres row-level security as defence in depth.
