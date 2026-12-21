@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from typing import Any
 
 from app.db import repo
+from app.db.jsonb import exact_dumps
 from app.transform import loads
 from tests.conftest import FIXTURES
 
@@ -33,7 +34,10 @@ def key_for(db, account: int = 478) -> repo.ApiKey:
 
 
 def insert(db, key: repo.ApiKey, payload: dict) -> repo.NewEvent:
-    return repo.insert_event(db, key, payload, hashlib.sha256(repr(payload).encode()).digest())
+    digest = hashlib.sha256(
+        exact_dumps(payload, sort_keys=True).encode()
+    ).digest()  # as the webhook
+    return repo.insert_event(db, key, payload, digest)
 
 
 def wait_until(predicate, what: str) -> None:

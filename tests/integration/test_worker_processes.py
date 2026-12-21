@@ -13,7 +13,6 @@ import queue
 import signal
 import subprocess
 import sys
-from contextlib import ExitStack
 from decimal import Decimal
 from threading import Thread
 from uuid import UUID
@@ -71,7 +70,9 @@ class Worker:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=DEADLINE_SECONDS)
-        assert self.process.returncode in (0, -signal.SIGKILL), self.log.read_text()
+        # -SIGTERM: stopped before main() installed its handler (a test that failed early).
+        expected = (0, -signal.SIGTERM, -signal.SIGKILL)
+        assert self.process.returncode in expected, self.log.read_text()
 
 
 @pytest.fixture
@@ -104,9 +105,23 @@ def workers(migrated_url, settings, test_queues, tmp_path):
         assert fields[0] == expected, (worker.name, fields)
         return worker, fields
 
-    with ExitStack() as cleanup:
-        cleanup.callback(lambda: [w.stop() for w in started])
+    try:
         yield start, next_line
+    finally:
+        stop_all(started)
+
+
+def stop_all(workers: list[Worker]) -> None:
+    """Stop every worker, even if stopping one fails, then report the first failure. A worker
+    left running keeps long-polling the test queue and would break later tests."""
+    errors = []
+    for worker in workers:
+        try:
+            worker.stop()
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[0]
 
 
 def send(sqs, test_queues, event_id):
