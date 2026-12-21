@@ -14,9 +14,10 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request, Response, Security
 
-from app.api.auth import authenticate
+from app.api.auth import API_KEY_SCHEME, authenticate
+from app.api.models import ErrorResponse, IngestionStatusResponse
 from app.api.responses import ApiError, json_response
 from app.db import repo
 
@@ -24,8 +25,50 @@ router = APIRouter()
 
 ERROR_GROUPS = ("identity", "sensor", "location", "processing")
 
+STATUS_DESCRIPTION = """The event's current state. Statuses:
 
-@router.get("/api/ingestions/{event_id}")
+| Status | Meaning | Terminal? |
+|---|---|---|
+| `received` | Saved; not yet on the queue (the sweeper re-sends it) | no |
+| `queued` | On the queue, waiting for a worker | no |
+| `processing` | A worker is transforming and storing it | no |
+| `processed` | Valid records stored, or the same as stored ones; none in conflict | yes |
+| `partial` | One record invalid; the other stored or a duplicate | yes |
+| `duplicate` | Every record is the same as one already stored for this device and time | yes |
+| `conflict` | A record differs from the one stored for this device and time | yes |
+| `rejected` | Identity or account unusable, or both records invalid: nothing stored | yes |
+| `failed` | Processing gave up after the retry limit | yes |
+
+Poll until the status is terminal. Two caveats: a later event for the same device and
+time can still change `processed`, `partial`, `duplicate` or `conflict` (the earliest
+received event keeps the reading), and an operator redrive can move `failed` back to
+processing.
+
+`outcomes` is also null for an event rejected before its records were built (identity
+or account mismatch) and for a `failed` event.
+
+While the event is pending, `outcomes`, `sensor` and `location` are null, the error groups
+and `warnings` are empty, every `metadata` value is null and `conflicts` is empty."""
+
+
+@router.get(
+    "/api/ingestions/{event_id}",
+    response_model=IngestionStatusResponse,
+    dependencies=[Security(API_KEY_SCHEME)],
+    summary="Poll what happened to one webhook delivery",
+    responses={
+        200: {"description": STATUS_DESCRIPTION},
+        401: {"model": ErrorResponse, "description": "Missing, unknown or revoked API key."},
+        404: {
+            "model": ErrorResponse,
+            "description": (
+                "No ingestion with this id in the API key's account. Another account's id "
+                "and a malformed id get the same answer."
+            ),
+        },
+        503: {"model": ErrorResponse, "description": "The database is unavailable; retry."},
+    },
+)
 def get_ingestion(
     event_id: str, request: Request, key: Annotated[repo.ApiKey, Depends(authenticate)]
 ) -> Response:

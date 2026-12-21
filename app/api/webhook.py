@@ -20,17 +20,21 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from contextlib import nullcontext
 from time import monotonic
 from typing import Any
 
 import anyio
 import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Request, Response, Security
 from starlette.concurrency import run_in_threadpool
 
-from app.api.auth import authenticate
+from app.api.auth import API_KEY_SCHEME, authenticate
+from app.api.examples import TIVE_EXAMPLES
+from app.api.models import ErrorResponse, WebhookResponse
 from app.api.responses import ApiError, json_response
+from app.api.timing import StageTimer, timed_connection, timer_for
 from app.db import repo
 from app.db.jsonb import exact_dumps
 from app.messaging.sqs import message_body
@@ -50,22 +54,96 @@ MAX_DEPTH = 64
 # Postgres text cannot hold NUL, and jsonb refuses unpaired UTF-16 surrogates.
 _UNSTORABLE_TEXT = re.compile("[\x00\ud800-\udfff]")
 
+WEBHOOK_DESCRIPTION = """Saves the raw Tive payload, puts its id on the queue and answers
+`202` at once. The payload's *contents* are not checked here: the worker validates and
+transforms it afterwards, and reports the result through `GET /api/ingestions/{id}`
+(`status_url`). A payload with bad readings is therefore still `202`; it ends `partial` or
+`rejected`.
 
-@router.post(WEBHOOK_PATH, status_code=202)
+Checks, in this order: API key (`401`), size (`413`), JSON object (`400`), storable by
+Postgres (`400`). The account always comes from the API key; an `AccountId` in the
+payload that differs is rejected later by the worker.
+
+Do not resend after a `202`, even one with status `received`: the event is already saved."""
+
+# The webhook reads the raw body itself (exact numbers, size limit while streaming), so
+# FastAPI does not parse it. The schema is documented by hand: any JSON object, with the
+# fields the worker needs listed.
+TIVE_REQUEST_BODY = {
+    "required": True,
+    "description": "A Tive webhook payload, sent as Tive sends it.",
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "description": (
+                    "Any JSON object is accepted and saved. The worker needs `DeviceId` "
+                    "(15-digit IMEI), `DeviceName` and `EntryTimeEpoch`, and maps "
+                    "`Temperature`, `Humidity`, `Light`, `Accelerometer`, `ProbeTemperature`, "
+                    "`Location`, `Battery`, `Cellular`, `ShipmentId` and `PublicShipmentId`. "
+                    "`AccountId` is optional; when present it must match the key's account."
+                ),
+                "additionalProperties": True,
+            },
+            "examples": {
+                name: {"summary": f"Sample {number}: {summary}", "value": payload}
+                for name, (number, summary, payload) in TIVE_EXAMPLES.items()
+            },
+        }
+    },
+}
+
+
+@router.post(
+    WEBHOOK_PATH,
+    status_code=202,
+    response_model=WebhookResponse,
+    dependencies=[Security(API_KEY_SCHEME)],
+    summary="Receive one Tive webhook delivery",
+    description=WEBHOOK_DESCRIPTION,
+    responses={
+        202: {"description": "Saved. Processing is asynchronous: poll `status_url`."},
+        400: {
+            "model": ErrorResponse,
+            "description": (
+                "The body is not a JSON object Postgres can store (`invalid_json`, "
+                "`not_an_object`, `too_deep`, `unstorable_text`, `number_out_of_range`). "
+                "Nothing is saved."
+            ),
+        },
+        401: {"model": ErrorResponse, "description": "Missing, unknown or revoked API key."},
+        413: {"model": ErrorResponse, "description": "The body exceeds the size limit."},
+        503: {
+            "model": ErrorResponse,
+            "description": "The database is unavailable. Nothing is saved; retry.",
+        },
+    },
+    openapi_extra={"requestBody": TIVE_REQUEST_BODY},
+)
 async def receive_tive_webhook(request: Request) -> Response:
     started = monotonic()
-    key = await run_in_threadpool(authenticate, request)
-    body = await _read_body(request, request.app.state.settings.max_body_bytes)
-    payload = _parse_object(body)
-    _check_storable(payload)
-    digest = hashlib.sha256(exact_dumps(payload, sort_keys=True).encode()).digest()
+    timer = request.state.timings = StageTimer()
+    key = await run_in_threadpool(timer.in_thread("auth", authenticate, request))
+    with timer.stage("read_body"):
+        body = await _read_body(request, request.app.state.settings.max_body_bytes)
+    with timer.stage("parse_check_hash"):
+        payload = _parse_object(body)
+        _check_storable(payload)
+        digest = hashlib.sha256(exact_dumps(payload, sort_keys=True).encode()).digest()
 
-    event = await run_in_threadpool(_save, request, key, payload, digest)  # T1, committed
+    # T1, committed
+    event = await run_in_threadpool(timer.in_thread("t1", _save, request, key, payload, digest))
     sent = await _enqueue_within_budget(request, event, started)
     status = "queued" if sent else "received"
     log.info(
         "webhook accepted",
-        extra={"fields": {"ingest_event_id": str(event.id), "status": status}},
+        extra={
+            "fields": {
+                "ingest_event_id": str(event.id),
+                "status": status,
+                "timings_ms": timer.snapshot(),
+            }
+        },
     )
     body_out = {
         "ingest_event_id": str(event.id),
@@ -137,7 +215,7 @@ def _check_text(text: str) -> None:
 def _save(request: Request, key: repo.ApiKey, payload: dict, digest: bytes) -> repo.NewEvent:
     """T1. The `with` block commits on success and rolls back on error."""
     try:
-        with request.app.state.pool.connection() as conn:
+        with timed_connection(request, "t1") as conn:
             return repo.insert_event(conn, key, payload, digest)
     except psycopg.errors.NumericValueOutOfRange:
         raise ApiError(
@@ -151,10 +229,12 @@ async def _enqueue_within_budget(request: Request, event: repo.NewEvent, started
         # Socket timeouts apply to individual I/O operations. Bound the request's
         # wait independently, including thread acquisition and SDK overhead.
         with anyio.move_on_after(remaining):
-            sent = await anyio.to_thread.run_sync(_publish, request, event, abandon_on_cancel=True)
+            sent = await anyio.to_thread.run_sync(
+                _threaded(request, "sqs", _publish, event), abandon_on_cancel=True
+            )
             if sent:
                 await anyio.to_thread.run_sync(
-                    _confirm_queued, request, event, abandon_on_cancel=True
+                    _threaded(request, "t2", _confirm_queued, event), abandon_on_cancel=True
                 )
             return sent
     # boto3 may finish after we stop waiting. SQS delivery can be duplicated,
@@ -166,13 +246,24 @@ async def _enqueue_within_budget(request: Request, event: repo.NewEvent, started
     return False
 
 
+def _threaded(request: Request, name: str, fn, event: repo.NewEvent):
+    """`fn(request, event)` for a worker thread, timing its wait for a thread if the
+    request carries a timer."""
+    timer = timer_for(request)
+    if timer is None:
+        return lambda: fn(request, event)
+    return timer.in_thread(name, fn, request, event)
+
+
 def _publish(request: Request, event: repo.NewEvent) -> bool:
     """Send the id to SQS. False (logged) if the queue is unreachable or refuses it."""
     state = request.app.state
+    timer = timer_for(request)
     try:
-        state.sqs.send_message(
-            QueueUrl=state.settings.sqs_queue_url, MessageBody=message_body(event.id)
-        )
+        with timer.stage("sqs_publish") if timer else nullcontext():
+            state.sqs.send_message(
+                QueueUrl=state.settings.sqs_queue_url, MessageBody=message_body(event.id)
+            )
     except (BotoCoreError, ClientError) as exc:
         log.warning(
             "enqueue failed; the event stays received for the sweeper",
@@ -186,7 +277,7 @@ def _confirm_queued(request: Request, event: repo.NewEvent) -> None:
     """T2. Changes nothing if a worker has already claimed the event, and a database
     error here is only logged: the message is on the queue, so the worker will find it."""
     try:
-        with request.app.state.pool.connection() as conn:
+        with timed_connection(request, "t2") as conn:
             moved = repo.mark_queued(conn, event.id)
     except (psycopg.Error, OSError) as exc:
         log.warning(
